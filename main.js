@@ -1,0 +1,1074 @@
+const fs = require("fs");
+const http = require("http");
+const path = require("path");
+const { app, BrowserWindow, ipcMain, Notification, powerMonitor, screen } = require("electron");
+
+const {
+  startBrowserBridge,
+  getBrowserContext,
+  closeBrowserBridge,
+} = require("./browser/browserBridge");
+const { initDatabase, closeDatabase } = require("./database/database");
+const sessionRepository = require("./database/sessionRepository");
+const planningRepository = require("./database/planningRepository");
+const planRepository = require("./database/planRepository");
+const workBlockRepository = require("./database/workBlockRepository");
+const proposalRepository = require("./database/proposalRepository");
+const privacyLedgerRepository = require("./database/privacyLedgerRepository");
+const activityCategoryRepository = require("./database/activityCategoryRepository");
+const { classifyWithCaching } = require("./ai/categoryService");
+const { enqueueSession, rebuildWorkBlocksAndPropose } = require("./ai/taskMatcher");
+const { isSensitiveActivity } = require("./ai/redactor");
+const focusGuard = require("./ai/focusGuard");
+const keyStore = require("./ai/keyStore");
+const geminiGateway = require("./ai/geminiGateway");
+const planningCoach = require("./ai/planningCoach");
+
+const POLL_INTERVAL_MS = 3000;
+const CHECKPOINT_INTERVAL_MS = 60000;
+const IDLE_THRESHOLD_SECONDS = 300;
+const MIN_SESSION_DURATION_SECONDS = 3;
+const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
+const ORB_SIZE = 68;
+const WIDGET_EXPANDED_WIDTH = 356;
+const WIDGET_EXPANDED_HEIGHT = 296;
+
+let win = null;
+let widgetWin = null;
+let widgetOrbBounds = null;
+let widgetExpanded = false;
+let lastEmittedActivity = null;
+let currentSession = null;
+let trackingTimer = null;
+let isPolling = false;
+let isIdle = false;
+let activeWindowFn = null;
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.liveos.app");
+}
+
+async function getActiveWindowInfo() {
+  if (!activeWindowFn) {
+    const mod = await import("get-windows");
+    activeWindowFn = mod.activeWindow;
+  }
+  return activeWindowFn();
+}
+
+function isDevServerReachable(urlString) {
+  return new Promise((resolve) => {
+    const req = http.get(urlString, { timeout: 800 }, (res) => {
+      res.resume();
+      resolve(res.statusCode >= 200 && res.statusCode < 500);
+    });
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function loadFrontend(targetWin, hash = "") {
+  const distIndex = path.join(__dirname, "frontend", "dist", "index.html");
+  const shouldCheckDev = !app.isPackaged;
+  const suffix = hash ? `#${hash}` : "";
+
+  if (shouldCheckDev && (await isDevServerReachable(DEV_SERVER_URL))) {
+    await targetWin.loadURL(`${DEV_SERVER_URL}${suffix}`);
+  } else if (fs.existsSync(distIndex)) {
+    await targetWin.loadFile(distIndex, hash ? { hash } : undefined);
+  } else {
+    await targetWin.loadURL(`${DEV_SERVER_URL}${suffix}`);
+  }
+}
+
+function clampBoundsToWorkArea(x, y, width, height) {
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(x + width / 2),
+    y: Math.round(y + height / 2),
+  });
+  const area = display.workArea;
+  const clampedX = Math.max(area.x, Math.min(area.x + area.width - width, Math.round(x)));
+  const clampedY = Math.max(area.y, Math.min(area.y + area.height - height, Math.round(y)));
+  return { x: clampedX, y: clampedY, width, height };
+}
+
+function getDefaultOrbBounds() {
+  const area = screen.getPrimaryDisplay().workArea;
+  return {
+    x: area.x + area.width - ORB_SIZE - 24,
+    y: area.y + area.height - ORB_SIZE - 24,
+  };
+}
+
+function setWidgetExpandedState(expanded) {
+  if (!widgetWin || widgetWin.isDestroyed()) return false;
+  const currentBounds = widgetWin.getBounds();
+
+  if (expanded) {
+    if (!widgetExpanded) {
+      widgetOrbBounds = { x: currentBounds.x, y: currentBounds.y };
+    }
+    const anchor = widgetOrbBounds || currentBounds;
+    const area = screen.getDisplayNearestPoint(anchor).workArea;
+
+    // Open toward center of screen relative to the orb corner so it never clips
+    const openLeft = anchor.x + WIDGET_EXPANDED_WIDTH > area.x + area.width;
+    const openUp = anchor.y + WIDGET_EXPANDED_HEIGHT > area.y + area.height;
+    const targetX = openLeft ? anchor.x + ORB_SIZE - WIDGET_EXPANDED_WIDTH : anchor.x;
+    const targetY = openUp ? anchor.y + ORB_SIZE - WIDGET_EXPANDED_HEIGHT : anchor.y;
+
+    const clamped = clampBoundsToWorkArea(
+      targetX,
+      targetY,
+      WIDGET_EXPANDED_WIDTH,
+      WIDGET_EXPANDED_HEIGHT
+    );
+    widgetExpanded = true;
+    widgetWin.setBounds(clamped);
+    return true;
+  }
+
+  const restore = widgetOrbBounds || getDefaultOrbBounds();
+  const clamped = clampBoundsToWorkArea(restore.x, restore.y, ORB_SIZE, ORB_SIZE);
+  widgetExpanded = false;
+  widgetOrbBounds = { x: clamped.x, y: clamped.y };
+  widgetWin.setBounds(clamped);
+  return false;
+}
+
+async function createWidgetWindow() {
+  if (widgetWin && !widgetWin.isDestroyed()) {
+    return widgetWin;
+  }
+
+  const startPos = widgetOrbBounds || getDefaultOrbBounds();
+  const clamped = clampBoundsToWorkArea(startPos.x, startPos.y, ORB_SIZE, ORB_SIZE);
+  widgetOrbBounds = { x: clamped.x, y: clamped.y };
+  widgetExpanded = false;
+
+  widgetWin = new BrowserWindow({
+    x: clamped.x,
+    y: clamped.y,
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  widgetWin.setAlwaysOnTop(true, "floating");
+  widgetWin.on("closed", () => {
+    widgetWin = null;
+    widgetExpanded = false;
+  });
+
+  await loadFrontend(widgetWin, "widget");
+
+  if (widgetWin && !widgetWin.isDestroyed()) {
+    if (lastEmittedActivity) {
+      widgetWin.webContents.send("current-activity", lastEmittedActivity);
+    }
+    widgetWin.webContents.send("focus-guard-update", focusGuard.getState());
+  }
+
+  return widgetWin;
+}
+
+function closeWidgetWindow() {
+  if (!widgetWin || widgetWin.isDestroyed()) {
+    widgetWin = null;
+    widgetExpanded = false;
+    return;
+  }
+  widgetWin.close();
+  widgetWin = null;
+  widgetExpanded = false;
+}
+
+async function createWindow() {
+  if (win && !win.isDestroyed()) {
+    return win;
+  }
+
+  win = new BrowserWindow({
+    width: 1220,
+    height: 800,
+    minWidth: 960,
+    minHeight: 620,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  win.on("closed", () => {
+    win = null;
+    closeWidgetWindow();
+  });
+
+  await loadFrontend(win);
+  return win;
+}
+
+function getBrowserFamily(name = "") {
+  const lower = String(name || "").toLowerCase();
+  if (lower.includes("chrome")) return "chrome";
+  if (lower.includes("brave")) return "brave";
+  if (lower.includes("edge") || lower.includes("msedge")) return "edge";
+  return null;
+}
+
+function isBrowserApp(appName = "") {
+  return getBrowserFamily(appName) !== null;
+}
+
+function extractCurrentActivity(activeWin) {
+  const appName = activeWin?.owner?.name || "Unknown";
+  const browserContext = getBrowserContext();
+  const appBrowser = getBrowserFamily(appName);
+  const ctxBrowser = browserContext ? getBrowserFamily(browserContext.browser) : null;
+  const freshContext =
+    browserContext && Date.now() - Number(browserContext.timestamp || 0) <= 2 * 60 * 60 * 1000;
+
+  if (appBrowser && browserContext && appBrowser === ctxBrowser && freshContext) {
+    const domain = browserContext.domain || "";
+    const title = browserContext.incognito
+      ? "Private browsing"
+      : domain
+        ? `${domain} - ${browserContext.title}`
+        : browserContext.title || activeWin.title;
+
+    return {
+      app: appName,
+      domain,
+      title,
+      incognito: Boolean(browserContext.incognito),
+      nanoClassification: browserContext.nanoClassification || null,
+    };
+  }
+
+  return {
+    app: appName,
+    domain: "",
+    title: activeWin.title || appName,
+    incognito: false,
+    nanoClassification: null,
+  };
+}
+
+function isSelfWindow(activity, activeWin) {
+  if (activeWin?.owner?.processId && activeWin.owner.processId === process.pid) {
+    return true;
+  }
+  const appLower = String(activity.app || "").toLowerCase();
+  const titleLower = String(activity.title || "").toLowerCase();
+  if (appLower.includes("liveos")) return true;
+  return (
+    appLower.includes("electron") &&
+    (titleLower === "frontend" || titleLower.includes("liveos") || titleLower.includes("presence"))
+  );
+}
+
+function emitToRenderer(channel, payload) {
+  if (channel === "current-activity") {
+    lastEmittedActivity = payload;
+  }
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(channel, payload);
+  }
+  if (widgetWin && !widgetWin.isDestroyed()) {
+    widgetWin.webContents.send(channel, payload);
+  }
+}
+
+function assertTrustedIpcSender(event) {
+  const url = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
+  if (!url) return;
+  if (
+    url.startsWith("file:") ||
+    url.startsWith(DEV_SERVER_URL) ||
+    url.startsWith("http://localhost:") ||
+    url.startsWith("http://127.0.0.1:")
+  ) {
+    return;
+  }
+  throw new Error("Untrusted IPC sender.");
+}
+
+function applyFocusGuardEvaluation({ category, app: appName, title, idle }) {
+  const evaluation = focusGuard.evaluate({ category, app: appName, title, idle });
+  if (evaluation.onTaskDeltaSeconds > 0 && evaluation.state.activePlanBlock?.id) {
+    try {
+      planRepository.incrementBlockSeconds(
+        evaluation.state.activePlanBlock.id,
+        evaluation.onTaskDeltaSeconds
+      );
+    } catch (err) {
+      console.warn("Failed to accumulate guided block focus time:", err.message);
+    }
+  }
+  emitToRenderer("focus-guard-update", evaluation.state);
+
+  const notificationsAllowed = keyStore.loadSettings().permissions?.focusNotifications !== false;
+  if (evaluation.shouldNotify && notificationsAllowed && Notification.isSupported()) {
+    try {
+      const toast = new Notification({
+        title: evaluation.notificationTitle,
+        body: evaluation.notificationBody,
+      });
+      toast.show();
+    } catch (err) {
+      console.warn("Desktop notification skipped:", err.message);
+    }
+  }
+}
+
+function flushSession(reason = "switch") {
+  if (!currentSession) return;
+  const sessionToClose = currentSession;
+  currentSession = null;
+
+  const end = new Date();
+  const duration = Math.max(0, Math.floor((end - new Date(sessionToClose.startTime)) / 1000));
+
+  if (duration < MIN_SESSION_DURATION_SECONDS && !sessionToClose.dbId) {
+    return;
+  }
+
+  const endTime = end.toISOString();
+
+  try {
+    let savedId = sessionToClose.dbId;
+    if (savedId) {
+      sessionRepository.updateSessionCheckpoint(savedId, {
+        endTime,
+        duration,
+        category: sessionToClose.category,
+        confidence: sessionToClose.confidence,
+        rationale: sessionToClose.rationale,
+        classificationSource: sessionToClose.classificationSource,
+      });
+    } else {
+      const saved = sessionRepository.saveSession({
+        ...sessionToClose,
+        endTime,
+        duration,
+      });
+      savedId = saved.id;
+    }
+
+    if (duration >= 15 && !sessionToClose.sensitive) {
+      enqueueSession({
+        ...sessionToClose,
+        id: savedId,
+        endTime,
+        duration,
+      });
+    }
+  } catch (err) {
+    console.error(`Failed to flush session (${reason}):`, err.message);
+  }
+}
+
+function checkpointActiveSession() {
+  if (!currentSession) return;
+  const now = new Date();
+  const elapsedMs = now - new Date(currentSession.lastCheckpointAt || currentSession.startTime);
+  if (elapsedMs < CHECKPOINT_INTERVAL_MS) return;
+
+  const duration = Math.max(0, Math.floor((now - new Date(currentSession.startTime)) / 1000));
+  const endTime = now.toISOString();
+
+  try {
+    if (currentSession.dbId) {
+      sessionRepository.updateSessionCheckpoint(currentSession.dbId, {
+        endTime,
+        duration,
+        category: currentSession.category,
+        confidence: currentSession.confidence,
+        rationale: currentSession.rationale,
+        classificationSource: currentSession.classificationSource,
+      });
+    } else {
+      const saved = sessionRepository.saveSession({
+        ...currentSession,
+        endTime,
+        duration,
+      });
+      currentSession.dbId = saved.id;
+    }
+    currentSession.lastCheckpointAt = now.toISOString();
+  } catch (err) {
+    console.error("Session checkpoint failed:", err.message);
+  }
+}
+
+function handleBrowserContextUpdate(ctx) {
+  if (!currentSession || !ctx?.nanoClassification) return;
+  if (!isBrowserApp(currentSession.app)) return;
+  if (currentSession.domain !== (ctx.domain || "")) return;
+
+  // Upgrade fallback classification if Chrome Gemini Nano finishes asynchronously
+  if (
+    currentSession.classificationSource === "fallback:local" ||
+    currentSession.classificationSource === "pending"
+  ) {
+    const nano = ctx.nanoClassification;
+    if (nano.confidence >= 0.75) {
+      currentSession.category = nano.category;
+      currentSession.confidence = nano.confidence;
+      currentSession.rationale = nano.rationale;
+      currentSession.classificationSource = "chrome:gemini-nano";
+
+      if (currentSession.dbId) {
+        sessionRepository.updateSessionCheckpoint(currentSession.dbId, {
+          endTime: new Date().toISOString(),
+          duration: Math.floor((Date.now() - new Date(currentSession.startTime)) / 1000),
+          category: nano.category,
+          confidence: nano.confidence,
+          rationale: nano.rationale,
+          classificationSource: "chrome:gemini-nano",
+        });
+      }
+
+      emitToRenderer("current-activity", {
+        app: currentSession.app,
+        domain: currentSession.domain,
+        title: currentSession.title,
+        category: nano.category,
+        rationale: nano.rationale,
+        source: "chrome:gemini-nano",
+        idle: false,
+      });
+
+      applyFocusGuardEvaluation({
+        category: nano.category,
+        app: currentSession.app,
+        title: currentSession.title,
+        idle: false,
+      });
+    }
+  }
+}
+
+async function pollOnce() {
+  if (isPolling) return;
+  isPolling = true;
+
+  try {
+    const idleSeconds = powerMonitor.getSystemIdleTime();
+    if (idleSeconds >= IDLE_THRESHOLD_SECONDS) {
+      if (!isIdle) {
+        isIdle = true;
+        flushSession("idle");
+        emitToRenderer("current-activity", {
+          app: "System",
+          title: `Idle (${Math.floor(idleSeconds / 60)}m) — tracking paused`,
+          category: "other",
+          source: "powerMonitor",
+          idle: true,
+        });
+      }
+      applyFocusGuardEvaluation({ idle: true });
+      return;
+    }
+
+    if (isIdle) {
+      isIdle = false;
+    }
+
+    const activeWin = await getActiveWindowInfo();
+    if (!activeWin) return;
+
+    const activity = extractCurrentActivity(activeWin);
+    if (isSelfWindow(activity, activeWin)) {
+      return;
+    }
+
+    const sensitive = isSensitiveActivity(activity);
+    const displayActivity = sensitive
+      ? {
+          app: activity.app,
+          domain: "",
+          title: "Private activity (masked)",
+          incognito: true,
+          nanoClassification: null,
+        }
+      : activity;
+
+    const changed =
+      !currentSession ||
+      currentSession.app !== displayActivity.app ||
+      currentSession.title !== displayActivity.title ||
+      currentSession.domain !== displayActivity.domain;
+
+    if (changed) {
+      flushSession("switch");
+
+      const startedAt = new Date().toISOString();
+      const sessionDraft = {
+        app: displayActivity.app,
+        domain: displayActivity.domain,
+        title: displayActivity.title,
+        category: "other",
+        confidence: 0.5,
+        rationale: sensitive ? "Masked locally by privacy blocklist" : "Classifying...",
+        classificationSource: sensitive ? "privacy-filter" : "pending",
+        sensitive,
+        startTime: startedAt,
+        lastCheckpointAt: startedAt,
+        dbId: null,
+      };
+      currentSession = sessionDraft;
+
+      emitToRenderer("current-activity", {
+        app: sessionDraft.app,
+        domain: sessionDraft.domain,
+        title: sessionDraft.title,
+        category: sessionDraft.category,
+        rationale: sessionDraft.rationale,
+        source: sessionDraft.classificationSource,
+        idle: false,
+      });
+
+      classifyWithCaching(displayActivity)
+        .then((cls) => {
+          if (currentSession === sessionDraft) {
+            sessionDraft.category = cls.category;
+            sessionDraft.confidence = cls.confidence;
+            sessionDraft.rationale = cls.rationale;
+            sessionDraft.classificationSource = cls.source;
+
+            if (sessionDraft.dbId) {
+              sessionRepository.updateSessionCheckpoint(sessionDraft.dbId, {
+                endTime: new Date().toISOString(),
+                duration: Math.floor((Date.now() - new Date(sessionDraft.startTime)) / 1000),
+                category: cls.category,
+                confidence: cls.confidence,
+                rationale: cls.rationale,
+                classificationSource: cls.source,
+              });
+            }
+
+            emitToRenderer("current-activity", {
+              app: sessionDraft.app,
+              domain: sessionDraft.domain,
+              title: sessionDraft.title,
+              category: cls.category,
+              rationale: cls.rationale,
+              source: cls.source,
+              idle: false,
+            });
+
+            applyFocusGuardEvaluation({
+              category: cls.category,
+              app: sessionDraft.app,
+              title: sessionDraft.title,
+              idle: false,
+            });
+          }
+        })
+        .catch((err) => {
+          console.error("Async classification error:", err.message);
+        });
+    } else {
+      checkpointActiveSession();
+      applyFocusGuardEvaluation({
+        category: currentSession.category,
+        app: currentSession.app,
+        title: currentSession.title,
+        idle: false,
+      });
+    }
+  } catch (err) {
+    console.error("Activity polling error:", err.message);
+  } finally {
+    isPolling = false;
+  }
+}
+
+function startTrackingLoop() {
+  if (trackingTimer) return;
+  pollOnce();
+  trackingTimer = setInterval(pollOnce, POLL_INTERVAL_MS);
+}
+
+function stopTrackingLoop() {
+  if (trackingTimer) {
+    clearInterval(trackingTimer);
+    trackingTimer = null;
+  }
+  flushSession("paused");
+}
+
+function syncTrackingStateFromSettings() {
+  const settings = keyStore.loadSettings();
+  const perms = settings.permissions || {};
+  const shouldBridge = Boolean(settings.onboardingCompleted) && perms.browserBridge !== false;
+  const shouldTrack = Boolean(settings.onboardingCompleted) && perms.activityTracking !== false;
+  const shouldWidget = Boolean(settings.onboardingCompleted) && perms.floatingWidget !== false;
+
+  if (shouldBridge) {
+    startBrowserBridge(handleBrowserContextUpdate);
+  } else {
+    closeBrowserBridge();
+  }
+
+  if (shouldTrack) {
+    startTrackingLoop();
+  } else {
+    stopTrackingLoop();
+    emitToRenderer("current-activity", {
+      app: "LiveOS",
+      title: settings.onboardingCompleted
+        ? "Desktop tracking paused by privacy permission"
+        : "Waiting for setup permissions",
+      category: "other",
+      source: "privacy-filter",
+      idle: true,
+    });
+  }
+
+  if (shouldWidget) {
+    createWidgetWindow().catch((err) =>
+      console.warn("Floating widget failed to launch:", err.message)
+    );
+  } else {
+    closeWidgetWindow();
+  }
+
+  emitToRenderer("key-status-updated", getExtendedKeyStatus());
+}
+
+function getExtendedKeyStatus() {
+  return {
+    ...keyStore.getKeyStatus(),
+    trackingActive: Boolean(trackingTimer),
+  };
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle("get-sessions", () => sessionRepository.getSessions(500));
+  ipcMain.handle("get-activity-analytics", (_, daysBack) =>
+    sessionRepository.getActivityAnalytics(daysBack || 1)
+  );
+  ipcMain.handle("get-task-tracked-seconds", () => sessionRepository.getTaskTrackedSeconds());
+  ipcMain.handle("correct-session-category", (_, sessionId, newCategory) => {
+    const updated = sessionRepository.correctSessionCategory(sessionId, newCategory);
+    if (updated && currentSession && currentSession.dbId === sessionId) {
+      currentSession.category = updated.category;
+      currentSession.classificationSource = updated.classificationSource;
+      applyFocusGuardEvaluation({
+        category: updated.category,
+        app: currentSession.app,
+        title: currentSession.title,
+        idle: isIdle,
+      });
+    }
+    return updated;
+  });
+
+  ipcMain.handle("get-tasks", () => planningRepository.getTasks());
+  ipcMain.handle("create-task", async (_, task) => {
+    const createdTask = planningRepository.createTask(task);
+    rebuildWorkBlocksAndPropose().catch((err) =>
+      console.error("Background proposal check failed:", err.message)
+    );
+    return createdTask;
+  });
+  ipcMain.handle("update-task", (_, id, task) => planningRepository.updateTask(id, task));
+  ipcMain.handle("delete-task", (_, id) => {
+    if (focusGuard.getState().activeTask?.id === id) {
+      emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+    }
+    return planningRepository.deleteTask(id);
+  });
+
+  ipcMain.handle("get-task-steps", (_, taskId) => planningRepository.getTaskSteps(taskId));
+  ipcMain.handle("create-task-step", (_, taskId, title) =>
+    planningRepository.createTaskStep(taskId, title)
+  );
+  ipcMain.handle("update-task-step", (_, id, updates) =>
+    planningRepository.updateTaskStep(id, updates)
+  );
+  ipcMain.handle("delete-task-step", (_, id) => planningRepository.deleteTaskStep(id));
+  ipcMain.handle("reorder-task-steps", (_, taskId, orderedIds) =>
+    planningRepository.reorderTaskSteps(taskId, orderedIds)
+  );
+
+  ipcMain.handle("get-constraints", () => planningRepository.getConstraints());
+  ipcMain.handle("create-constraint", (_, constraint) =>
+    planningRepository.createConstraint(constraint)
+  );
+  ipcMain.handle("update-constraint", (_, id, constraint) =>
+    planningRepository.updateConstraint(id, constraint)
+  );
+  ipcMain.handle("delete-constraint", (_, id) => planningRepository.deleteConstraint(id));
+
+  ipcMain.handle("get-energy-preferences", () => planningRepository.getEnergyPreferences());
+  ipcMain.handle("save-energy-preferences", (_, preferences) =>
+    planningRepository.saveEnergyPreferences(preferences)
+  );
+
+  // Focus Guard
+  ipcMain.handle("get-focus-state", () => focusGuard.getState());
+  ipcMain.handle("start-focus", (event, taskId, thresholdSeconds, options) => {
+    assertTrustedIpcSender(event);
+    const task = planningRepository.getTask(Number(taskId));
+    if (!task) throw new Error("Task not found.");
+    let resolvedOptions = options && typeof options === "object" ? { ...options } : undefined;
+    if (resolvedOptions?.planBlockId) {
+      const updatedPlan = planRepository.updatePlanBlock(Number(resolvedOptions.planBlockId), {
+        status: "in_progress",
+      });
+      if (updatedPlan) {
+        const matchingBlock = updatedPlan.blocks.find(
+          (b) => b.id === Number(resolvedOptions.planBlockId)
+        );
+        if (matchingBlock && !resolvedOptions.stepTitle) {
+          resolvedOptions.stepTitle = matchingBlock.stepTitle || matchingBlock.title;
+        }
+        emitToRenderer("active-plan-updated", updatedPlan);
+      }
+    }
+    const state = focusGuard.startFocus(task, thresholdSeconds, resolvedOptions);
+    emitToRenderer("focus-guard-update", state);
+    return state;
+  });
+  ipcMain.handle("stop-focus", (event) => {
+    assertTrustedIpcSender(event);
+    const prevBlockId = focusGuard.getState().activePlanBlock?.id;
+    const state = focusGuard.stopFocus();
+    if (prevBlockId) {
+      const existingBlock = planRepository.getPlanBlock(prevBlockId);
+      if (existingBlock && existingBlock.status === "in_progress") {
+        const updatedPlan = planRepository.updatePlanBlock(prevBlockId, {
+          status: "pending",
+        });
+        if (updatedPlan) emitToRenderer("active-plan-updated", updatedPlan);
+      }
+    }
+    emitToRenderer("focus-guard-update", state);
+    return state;
+  });
+
+  // Google AI, Security & Privacy IPCs
+  ipcMain.handle("get-key-status", () => getExtendedKeyStatus());
+  ipcMain.handle("set-api-key", (_, apiKey) => {
+    keyStore.setApiKey(apiKey);
+    return getExtendedKeyStatus();
+  });
+  ipcMain.handle("clear-api-key", () => {
+    keyStore.clearApiKey();
+    return getExtendedKeyStatus();
+  });
+  ipcMain.handle("save-ai-settings", (_, settings) => {
+    keyStore.saveSettings(settings);
+    syncTrackingStateFromSettings();
+    return getExtendedKeyStatus();
+  });
+  ipcMain.handle("complete-onboarding", (_, payload = {}) => {
+    keyStore.saveSettings({
+      aiMode: payload.aiMode || "hybrid",
+      permissions: payload.permissions || {},
+      onboardingCompleted: true,
+    });
+    syncTrackingStateFromSettings();
+    return getExtendedKeyStatus();
+  });
+
+  ipcMain.on("move-widget", (_, pos = {}) => {
+    if (!widgetWin || widgetWin.isDestroyed()) return;
+    const width = widgetExpanded ? WIDGET_EXPANDED_WIDTH : ORB_SIZE;
+    const height = widgetExpanded ? WIDGET_EXPANDED_HEIGHT : ORB_SIZE;
+    const clamped = clampBoundsToWorkArea(Number(pos.x ?? 0), Number(pos.y ?? 0), width, height);
+    if (!widgetExpanded) {
+      widgetOrbBounds = { x: clamped.x, y: clamped.y };
+    }
+    widgetWin.setBounds(clamped);
+  });
+
+  ipcMain.handle("set-widget-expanded", (_, expanded) => setWidgetExpandedState(Boolean(expanded)));
+
+  ipcMain.handle("open-main-app", async () => {
+    if (!win || win.isDestroyed()) {
+      await createWindow();
+    } else if (win.isMinimized()) {
+      win.restore();
+    }
+    win.show();
+    win.focus();
+    setWidgetExpandedState(false);
+  });
+
+  ipcMain.handle("get-work-blocks", () => workBlockRepository.getWorkBlocks(50));
+  ipcMain.handle("rebuild-work-blocks", () => rebuildWorkBlocksAndPropose());
+
+  ipcMain.handle("get-proposals", (_, status) =>
+    proposalRepository.getProposals(status || null, 50)
+  );
+  ipcMain.handle("resolve-proposal", (_, proposalId, decision) =>
+    proposalRepository.resolveProposal(proposalId, decision)
+  );
+
+  ipcMain.handle("get-privacy-ledger", (_, limit) =>
+    privacyLedgerRepository.getPrivacyLedger(limit || 100)
+  );
+  ipcMain.handle("clear-privacy-ledger", () => {
+    privacyLedgerRepository.clearPrivacyLedger();
+    return [];
+  });
+
+  ipcMain.handle("get-cache-stats", () => ({
+    signaturesCached: activityCategoryRepository.getSignatureCount(),
+  }));
+
+  ipcMain.handle("decompose-goal", async (_, taskId) => {
+    const task = planningRepository.getTask(taskId);
+    if (!task) throw new Error("Task not found.");
+    const steps = await geminiGateway.decomposeGoalWithGemini(task);
+    const titles = steps.map((s) => `${s.title} (~${s.estimated_minutes}m)`);
+    return planningRepository.replaceTaskSteps(taskId, titles);
+  });
+
+  ipcMain.handle("generate-day-plan", async () => {
+    const tasks = planningRepository.getTasks();
+    const constraints = planningRepository.getConstraints();
+    const energyPreferences = planningRepository.getEnergyPreferences();
+    return geminiGateway.generateDayPlanWithGemini({
+      tasks,
+      constraints,
+      energyPreferences,
+      currentHour: new Date().getHours(),
+    });
+  });
+
+  ipcMain.handle("generate-weekly-review", async () => {
+    const tasks = planningRepository.getTasks();
+    const energyPreferences = planningRepository.getEnergyPreferences();
+    const trackedSecondsByTask = sessionRepository.getTaskTrackedSeconds();
+    const weeklyAnalytics = sessionRepository.getActivityAnalytics(7);
+    return geminiGateway.generateWeeklyReviewWithGemini({
+      tasks,
+      trackedSecondsByTask,
+      energyPreferences,
+      weeklyAnalytics,
+    });
+  });
+
+  // Guided Planning Coach IPCs (additive)
+  ipcMain.handle("clarify-goal", async (event, goalDraft = {}) => {
+    assertTrustedIpcSender(event);
+    if (!goalDraft || typeof goalDraft !== "object") {
+      throw new Error("Invalid goal draft payload.");
+    }
+    return planningCoach.clarifyGoal(goalDraft);
+  });
+
+  ipcMain.handle("generate-guided-plan", async (event, payload = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid guided plan request.");
+    }
+    return planningCoach.buildGuidedPlan(payload);
+  });
+
+  ipcMain.handle("get-active-plan", (event, planDate = null) => {
+    assertTrustedIpcSender(event);
+    const safeDate =
+      typeof planDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(planDate) ? planDate : null;
+    return planRepository.getActivePlan(safeDate);
+  });
+
+  ipcMain.handle("save-plan", (event, payload = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid plan payload.");
+    }
+
+    let resolvedTaskId = payload.taskId ?? payload.task_id ?? null;
+    let persistedSteps = [];
+
+    // Support atomic wizard commit when goalDraft and/or stepsDraft are supplied
+    if (payload.goalDraft && typeof payload.goalDraft === "object") {
+      const g = payload.goalDraft;
+      const cleanTitle = String(g.title || "").trim();
+      if (!cleanTitle) {
+        throw new Error("Goal title is required.");
+      }
+      const taskInput = {
+        title: cleanTitle,
+        deadline: g.deadline || null,
+        expectedOutcome: g.expectedOutcome || null,
+        estimatedHours:
+          g.estimatedHours !== null && g.estimatedHours !== undefined && g.estimatedHours !== ""
+            ? Number(g.estimatedHours)
+            : null,
+        priority: g.priority || "Medium",
+        difficulty: g.difficulty || "Medium",
+        canBeSplit: g.canBeSplit !== false,
+        preferredWorkSession: Number(g.preferredWorkSession || 60),
+        context: g.context || "Personal",
+      };
+
+      if (g.id && planningRepository.getTask(Number(g.id))) {
+        const updated = planningRepository.updateTask(Number(g.id), taskInput);
+        resolvedTaskId = updated.id;
+      } else {
+        const created = planningRepository.createTask(taskInput);
+        resolvedTaskId = created.id;
+      }
+    }
+
+    if (resolvedTaskId && Array.isArray(payload.stepsDraft)) {
+      const formattedStepTitles = payload.stepsDraft
+        .map((s) => {
+          const base = String(s.title || "")
+            .replace(/\s*\(~?\d+\s*m(?:in)?\)\s*$/i, "")
+            .trim();
+          if (!base) return null;
+          const mins = Math.max(
+            10,
+            Math.min(240, Math.round(Number(s.estimated_minutes ?? s.estimatedMinutes ?? 45)))
+          );
+          return `${base} (~${mins}m)`;
+        })
+        .filter(Boolean);
+
+      if (formattedStepTitles.length > 0) {
+        persistedSteps = planningRepository.replaceTaskSteps(
+          Number(resolvedTaskId),
+          formattedStepTitles
+        );
+      }
+    }
+
+    const rawBlocks = Array.isArray(payload.blocks) ? payload.blocks : [];
+    const mappedBlocks = rawBlocks.map((b, idx) => {
+      let stepId = b.stepId ?? b.step_id ?? null;
+      if (
+        !stepId &&
+        persistedSteps.length > 0 &&
+        typeof b.stepIndex === "number" &&
+        persistedSteps[b.stepIndex]
+      ) {
+        stepId = persistedSteps[b.stepIndex].id;
+      } else if (!stepId && persistedSteps[idx]) {
+        const cleanBlockTitle = String(b.title || "")
+          .trim()
+          .toLowerCase();
+        const byTitle = persistedSteps.find((ps) =>
+          ps.title.toLowerCase().startsWith(cleanBlockTitle)
+        );
+        if (byTitle) stepId = byTitle.id;
+      }
+      return {
+        ...b,
+        taskId: b.taskId ?? b.task_id ?? resolvedTaskId,
+        stepId,
+      };
+    });
+
+    const saved = planRepository.savePlan({
+      ...payload,
+      taskId: resolvedTaskId,
+      blocks: mappedBlocks,
+    });
+    emitToRenderer("active-plan-updated", saved);
+    return saved;
+  });
+
+  ipcMain.handle("update-plan-block", (event, blockId, updates = {}) => {
+    assertTrustedIpcSender(event);
+    const numericId = Number(blockId);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      throw new Error("Valid plan block ID is required.");
+    }
+    if (!updates || typeof updates !== "object") {
+      throw new Error("Invalid block update payload.");
+    }
+
+    const updatedPlan = planRepository.updatePlanBlock(numericId, updates);
+    if (
+      (updates.status === "completed" || updates.status === "skipped") &&
+      focusGuard.getState().activePlanBlock?.id === numericId
+    ) {
+      emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+    }
+    if (updatedPlan) {
+      emitToRenderer("active-plan-updated", updatedPlan);
+    }
+    return updatedPlan;
+  });
+
+  ipcMain.handle("replan-remaining", async (event, payload = {}) => {
+    assertTrustedIpcSender(event);
+    const updatedPlan = await planningCoach.replanRemaining(
+      payload && typeof payload === "object" ? payload : {}
+    );
+    if (focusGuard.getState().activePlanBlock) {
+      emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+    }
+    if (updatedPlan) {
+      emitToRenderer("active-plan-updated", updatedPlan);
+    }
+    return updatedPlan;
+  });
+
+  ipcMain.handle("get-step-guidance", async (event, payload = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid step guidance request.");
+    }
+    return planningCoach.getStepGuidance(payload);
+  });
+}
+
+app.whenReady().then(async () => {
+  initDatabase();
+  geminiGateway.setLedgerLogger(privacyLedgerRepository.logPrivacyEvent);
+  registerIpcHandlers();
+
+  powerMonitor.on("suspend", () => flushSession("suspend"));
+  powerMonitor.on("lock-screen", () => flushSession("lock-screen"));
+  powerMonitor.on("unlock-screen", () => {
+    isIdle = false;
+  });
+
+  await createWindow();
+  syncTrackingStateFromSettings();
+});
+
+app.on("before-quit", () => {
+  if (trackingTimer) {
+    clearInterval(trackingTimer);
+    trackingTimer = null;
+  }
+  flushSession("quit");
+  closeBrowserBridge();
+  closeWidgetWindow();
+  closeDatabase();
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});
