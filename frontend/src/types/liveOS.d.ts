@@ -34,6 +34,19 @@ export type CurrentActivity = {
   idle?: boolean;
 };
 
+export type FocusZone =
+  | "inactive"
+  | "allowed"
+  | "snoozed"
+  | "tier1_warning"
+  | "tier2_social";
+
+export type FocusSnoozeEntry = {
+  targetKey: string;
+  label: string;
+  expiresAt: number | null;
+};
+
 export type FocusGuardState = {
   activeTask: {
     id: number;
@@ -49,6 +62,13 @@ export type FocusGuardState = {
   driftSeconds: number;
   isDrifting: boolean;
   lastReason: string | null;
+  zone?: FocusZone;
+  targetKey?: string | null;
+  targetLabel?: string | null;
+  targetType?: "browser" | "desktop" | null;
+  zoneReason?: string | null;
+  snoozedUntil?: number | null;
+  activeSnoozes?: FocusSnoozeEntry[];
 };
 
 export type StartFocusOptions = {
@@ -284,6 +304,11 @@ type LiveOSApi = {
     options?: StartFocusOptions
   ) => Promise<FocusGuardState>;
   stopFocus: () => Promise<FocusGuardState>;
+  snoozeFocusTarget?: (
+    targetKey: string,
+    durationMinutes?: number | null
+  ) => Promise<FocusGuardState>;
+  clearFocusSnooze?: (targetKey: string) => Promise<FocusGuardState>;
   onFocusGuardUpdate: (callback: (data: FocusGuardState) => void) => () => void;
 
   getTasks: () => Promise<Task[]>;
@@ -391,6 +416,7 @@ type LiveOSApi = {
 
   moveWidget?: (x: number, y: number) => void;
   setWidgetExpanded?: (expanded: boolean) => Promise<boolean>;
+  onWidgetExpandedChanged?: (callback: (expanded: boolean) => void) => () => void;
   openMainApp?: () => Promise<void>;
   onKeyStatusUpdate?: (callback: (status: KeyStatus) => void) => () => void;
 };

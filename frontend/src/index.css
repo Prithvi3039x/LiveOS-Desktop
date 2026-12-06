@@ -240,3 +240,21 @@ progress.liveos-progress::-moz-progress-bar {
     color: #8b949e;
   }
 }
+
+@keyframes liveos-orb-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.04);
+  }
+}
+
+.liveos-orb-alert-pulse {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: liveos-orb-pulse 1.8s ease-in-out infinite;
+  }
+}

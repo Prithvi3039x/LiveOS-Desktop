@@ -19,6 +19,7 @@ const activityCategoryRepository = require("./database/activityCategoryRepositor
 const { classifyWithCaching } = require("./ai/categoryService");
 const { enqueueSession, rebuildWorkBlocksAndPropose } = require("./ai/taskMatcher");
 const { isSensitiveActivity } = require("./ai/redactor");
+const { classifyByRules } = require("./ai/rulesEngine");
 const focusGuard = require("./ai/focusGuard");
 const keyStore = require("./ai/keyStore");
 const geminiGateway = require("./ai/geminiGateway");
@@ -30,13 +31,14 @@ const IDLE_THRESHOLD_SECONDS = 300;
 const MIN_SESSION_DURATION_SECONDS = 3;
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
 const ORB_SIZE = 68;
-const WIDGET_EXPANDED_WIDTH = 356;
-const WIDGET_EXPANDED_HEIGHT = 296;
+const WIDGET_EXPANDED_WIDTH = 364;
+const WIDGET_EXPANDED_HEIGHT = 332;
 
 let win = null;
 let widgetWin = null;
 let widgetOrbBounds = null;
 let widgetExpanded = false;
+let widgetAutoExpandedByGuard = false;
 let lastEmittedActivity = null;
 let currentSession = null;
 let trackingTimer = null;
@@ -128,6 +130,7 @@ function setWidgetExpandedState(expanded) {
     );
     widgetExpanded = true;
     widgetWin.setBounds(clamped);
+    widgetWin.webContents.send("widget-expanded-changed", true);
     return true;
   }
 
@@ -136,6 +139,7 @@ function setWidgetExpandedState(expanded) {
   widgetExpanded = false;
   widgetOrbBounds = { x: clamped.x, y: clamped.y };
   widgetWin.setBounds(clamped);
+  widgetWin.webContents.send("widget-expanded-changed", false);
   return false;
 }
 
@@ -175,6 +179,7 @@ async function createWidgetWindow() {
   widgetWin.on("closed", () => {
     widgetWin = null;
     widgetExpanded = false;
+    widgetAutoExpandedByGuard = false;
   });
 
   await loadFrontend(widgetWin, "widget");
@@ -184,6 +189,7 @@ async function createWidgetWindow() {
       widgetWin.webContents.send("current-activity", lastEmittedActivity);
     }
     widgetWin.webContents.send("focus-guard-update", focusGuard.getState());
+    widgetWin.webContents.send("widget-expanded-changed", widgetExpanded);
   }
 
   return widgetWin;
@@ -193,11 +199,13 @@ function closeWidgetWindow() {
   if (!widgetWin || widgetWin.isDestroyed()) {
     widgetWin = null;
     widgetExpanded = false;
+    widgetAutoExpandedByGuard = false;
     return;
   }
   widgetWin.close();
   widgetWin = null;
   widgetExpanded = false;
+  widgetAutoExpandedByGuard = false;
 }
 
 async function createWindow() {
@@ -312,8 +320,8 @@ function assertTrustedIpcSender(event) {
   throw new Error("Untrusted IPC sender.");
 }
 
-function applyFocusGuardEvaluation({ category, app: appName, title, idle }) {
-  const evaluation = focusGuard.evaluate({ category, app: appName, title, idle });
+function applyFocusGuardEvaluation({ category, app: appName, domain = "", title, idle }) {
+  const evaluation = focusGuard.evaluate({ category, app: appName, domain, title, idle });
   if (evaluation.onTaskDeltaSeconds > 0 && evaluation.state.activePlanBlock?.id) {
     try {
       planRepository.incrementBlockSeconds(
@@ -324,9 +332,44 @@ function applyFocusGuardEvaluation({ category, app: appName, title, idle }) {
       console.warn("Failed to accumulate guided block focus time:", err.message);
     }
   }
+
+  const settings = keyStore.loadSettings();
+  const widgetAllowed =
+    Boolean(settings.onboardingCompleted) && settings.permissions?.floatingWidget !== false;
+
+  if (!idle && evaluation.shouldAutoExpandOrb && widgetAllowed) {
+    if (widgetWin && !widgetWin.isDestroyed()) {
+      if (!widgetExpanded) {
+        setWidgetExpandedState(true);
+        widgetAutoExpandedByGuard = true;
+      }
+    } else {
+      createWidgetWindow()
+        .then(() => {
+          const latestZone = focusGuard.getState().zone;
+          if (
+            !widgetExpanded &&
+            (latestZone === "tier1_warning" || latestZone === "tier2_social")
+          ) {
+            setWidgetExpandedState(true);
+            widgetAutoExpandedByGuard = true;
+          }
+        })
+        .catch((err) => console.warn("Floating widget auto-expand skipped:", err.message));
+    }
+  } else if (
+    !idle &&
+    evaluation.shouldAutoCollapseOrb &&
+    widgetAutoExpandedByGuard &&
+    widgetExpanded
+  ) {
+    setWidgetExpandedState(false);
+    widgetAutoExpandedByGuard = false;
+  }
+
   emitToRenderer("focus-guard-update", evaluation.state);
 
-  const notificationsAllowed = keyStore.loadSettings().permissions?.focusNotifications !== false;
+  const notificationsAllowed = settings.permissions?.focusNotifications !== false;
   if (evaluation.shouldNotify && notificationsAllowed && Notification.isSupported()) {
     try {
       const toast = new Notification({
@@ -421,7 +464,21 @@ function checkpointActiveSession() {
 }
 
 function handleBrowserContextUpdate(ctx) {
-  if (!currentSession || !ctx?.nanoClassification) return;
+  if (!ctx) return;
+
+  // Trigger quick re-evaluation when user switches active browser tab/domain
+  if (
+    trackingTimer &&
+    !isPolling &&
+    currentSession &&
+    isBrowserApp(currentSession.app) &&
+    currentSession.domain !== (ctx.domain || "")
+  ) {
+    pollOnce();
+    return;
+  }
+
+  if (!currentSession || !ctx.nanoClassification) return;
   if (!isBrowserApp(currentSession.app)) return;
   if (currentSession.domain !== (ctx.domain || "")) return;
 
@@ -461,6 +518,7 @@ function handleBrowserContextUpdate(ctx) {
       applyFocusGuardEvaluation({
         category: nano.category,
         app: currentSession.app,
+        domain: currentSession.domain,
         title: currentSession.title,
         idle: false,
       });
@@ -523,14 +581,17 @@ async function pollOnce() {
       flushSession("switch");
 
       const startedAt = new Date().toISOString();
+      const initialSyncRule = sensitive ? null : classifyByRules(displayActivity);
       const sessionDraft = {
         app: displayActivity.app,
         domain: displayActivity.domain,
         title: displayActivity.title,
-        category: "other",
-        confidence: 0.5,
-        rationale: sensitive ? "Masked locally by privacy blocklist" : "Classifying...",
-        classificationSource: sensitive ? "privacy-filter" : "pending",
+        category: initialSyncRule?.category || "other",
+        confidence: initialSyncRule?.confidence || 0.5,
+        rationale: sensitive
+          ? "Masked locally by privacy blocklist"
+          : initialSyncRule?.rationale || "Classifying...",
+        classificationSource: sensitive ? "privacy-filter" : initialSyncRule ? "rule" : "pending",
         sensitive,
         startTime: startedAt,
         lastCheckpointAt: startedAt,
@@ -545,6 +606,14 @@ async function pollOnce() {
         category: sessionDraft.category,
         rationale: sessionDraft.rationale,
         source: sessionDraft.classificationSource,
+        idle: false,
+      });
+
+      applyFocusGuardEvaluation({
+        category: sessionDraft.category,
+        app: sessionDraft.app,
+        domain: sessionDraft.domain,
+        title: sessionDraft.title,
         idle: false,
       });
 
@@ -580,6 +649,7 @@ async function pollOnce() {
             applyFocusGuardEvaluation({
               category: cls.category,
               app: sessionDraft.app,
+              domain: sessionDraft.domain,
               title: sessionDraft.title,
               idle: false,
             });
@@ -593,6 +663,7 @@ async function pollOnce() {
       applyFocusGuardEvaluation({
         category: currentSession.category,
         app: currentSession.app,
+        domain: currentSession.domain,
         title: currentSession.title,
         idle: false,
       });
@@ -678,6 +749,7 @@ function registerIpcHandlers() {
       applyFocusGuardEvaluation({
         category: updated.category,
         app: currentSession.app,
+        domain: currentSession.domain,
         title: currentSession.title,
         idle: isIdle,
       });
@@ -697,6 +769,10 @@ function registerIpcHandlers() {
   ipcMain.handle("delete-task", (_, id) => {
     if (focusGuard.getState().activeTask?.id === id) {
       emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+      if (widgetAutoExpandedByGuard && widgetExpanded) {
+        setWidgetExpandedState(false);
+        widgetAutoExpandedByGuard = false;
+      }
     }
     return planningRepository.deleteTask(id);
   });
@@ -765,7 +841,38 @@ function registerIpcHandlers() {
         if (updatedPlan) emitToRenderer("active-plan-updated", updatedPlan);
       }
     }
+    if (widgetAutoExpandedByGuard && widgetExpanded) {
+      setWidgetExpandedState(false);
+      widgetAutoExpandedByGuard = false;
+    }
     emitToRenderer("focus-guard-update", state);
+    return state;
+  });
+  ipcMain.handle("snooze-focus-target", (event, targetKey, durationMinutes) => {
+    assertTrustedIpcSender(event);
+    const state = focusGuard.snoozeTarget(targetKey, durationMinutes);
+    emitToRenderer("focus-guard-update", state);
+    if (widgetAutoExpandedByGuard && widgetExpanded) {
+      setWidgetExpandedState(false);
+      widgetAutoExpandedByGuard = false;
+    }
+    return state;
+  });
+  ipcMain.handle("clear-focus-snooze", (event, targetKey) => {
+    assertTrustedIpcSender(event);
+    let state = focusGuard.clearSnooze(targetKey);
+    if (currentSession && !isIdle) {
+      applyFocusGuardEvaluation({
+        category: currentSession.category,
+        app: currentSession.app,
+        domain: currentSession.domain,
+        title: currentSession.title,
+        idle: false,
+      });
+      state = focusGuard.getState();
+    } else {
+      emitToRenderer("focus-guard-update", state);
+    }
     return state;
   });
 
@@ -805,7 +912,13 @@ function registerIpcHandlers() {
     widgetWin.setBounds(clamped);
   });
 
-  ipcMain.handle("set-widget-expanded", (_, expanded) => setWidgetExpandedState(Boolean(expanded)));
+  ipcMain.handle("set-widget-expanded", (_, expanded) => {
+    const next = Boolean(expanded);
+    if (!next) {
+      widgetAutoExpandedByGuard = false;
+    }
+    return setWidgetExpandedState(next);
+  });
 
   ipcMain.handle("open-main-app", async () => {
     if (!win || win.isDestroyed()) {
@@ -815,6 +928,7 @@ function registerIpcHandlers() {
     }
     win.show();
     win.focus();
+    widgetAutoExpandedByGuard = false;
     setWidgetExpandedState(false);
   });
 

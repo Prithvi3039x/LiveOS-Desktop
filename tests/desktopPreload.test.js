@@ -63,6 +63,8 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
     "getFocusState",
     "startFocus",
     "stopFocus",
+    "snoozeFocusTarget",
+    "clearFocusSnooze",
     "getTasks",
     "createTask",
     "getKeyStatus",
@@ -79,6 +81,7 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
     "replanRemaining",
     "getStepGuidance",
     "setWidgetExpanded",
+    "onWidgetExpandedChanged",
     "openMainApp",
   ];
   for (const method of expectedMethods) {
@@ -89,6 +92,18 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
   assert.deepStrictEqual(invoked[0], {
     channel: "start-focus",
     args: [7, 90, { planBlockId: 4 }],
+  });
+
+  exposedApi.snoozeFocusTarget("domain:web.whatsapp.com", 5);
+  assert.deepStrictEqual(invoked[1], {
+    channel: "snooze-focus-target",
+    args: ["domain:web.whatsapp.com", 5],
+  });
+
+  exposedApi.clearFocusSnooze("domain:web.whatsapp.com");
+  assert.deepStrictEqual(invoked[2], {
+    channel: "clear-focus-snooze",
+    args: ["domain:web.whatsapp.com"],
   });
 
   exposedApi.moveWidget(120, 240);
@@ -103,6 +118,14 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
   assert.deepStrictEqual(events, [{ isDrifting: true }]);
   unsub();
   assert.strictEqual(listeners.has("focus-guard-update"), false);
+
+  const expandedEvents = [];
+  const unsubExpanded = exposedApi.onWidgetExpandedChanged((val) => expandedEvents.push(val));
+  listeners.get("widget-expanded-changed")({}, true);
+  listeners.get("widget-expanded-changed")({}, false);
+  assert.deepStrictEqual(expandedEvents, [true, false]);
+  unsubExpanded();
+  assert.strictEqual(listeners.has("widget-expanded-changed"), false);
 });
 
 test("main.js enforces sandboxed webPreferences and trusted IPC sender checks", () => {

@@ -11,10 +11,12 @@ import {
   LogoIcon,
   ModelBadge,
 } from "./FigmaPrimitives";
-import { buttonPrimary } from "./ui";
+import { buttonDanger, buttonPrimary, buttonSecondary } from "./ui";
 
 export default function FloatingWidget() {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(
+    () => typeof window !== "undefined" && window.innerWidth > 120
+  );
   const [currentActivity, setCurrentActivity] =
     useState<CurrentActivity | null>(null);
   const [focusState, setFocusState] = useState<FocusGuardState | null>(null);
@@ -63,6 +65,16 @@ export default function FloatingWidget() {
     const unsubStatus = window.liveOS.onKeyStatusUpdate?.((status) => {
       setKeyStatus(status);
     });
+    const unsubExpanded = window.liveOS.onWidgetExpandedChanged?.((next) => {
+      setExpanded(Boolean(next));
+    });
+    const syncExpandedFromWindow = () => {
+      if (window.innerWidth > 0) {
+        setExpanded(window.innerWidth > 120);
+      }
+    };
+    syncExpandedFromWindow();
+    window.addEventListener("resize", syncExpandedFromWindow);
     const timer = setInterval(loadStats, 10000);
 
     return () => {
@@ -70,6 +82,8 @@ export default function FloatingWidget() {
       unsubActivity();
       unsubFocus();
       unsubStatus?.();
+      unsubExpanded?.();
+      window.removeEventListener("resize", syncExpandedFromWindow);
       clearInterval(timer);
     };
   }, []);
@@ -131,18 +145,44 @@ export default function FloatingWidget() {
     await window.liveOS.openMainApp?.();
   }
 
+  async function handleSnooze(durationMinutes: number) {
+    if (!focusState?.targetKey) return;
+    const next = await window.liveOS.snoozeFocusTarget?.(
+      focusState.targetKey,
+      durationMinutes
+    );
+    if (next) {
+      setFocusState(next);
+    }
+  }
+
+  async function handleStopFocus() {
+    const next = await window.liveOS.stopFocus();
+    setFocusState(next);
+  }
+
   const trackingEnabled = keyStatus?.permissions?.activityTracking !== false;
-  const isDrifting = Boolean(focusState?.isDrifting);
   const isFocusing = Boolean(focusState?.activeTask);
+  const zone = focusState?.zone;
+  const isSocialDistraction =
+    isFocusing && (zone === "tier2_social" || (!zone && Boolean(focusState?.isDrifting)));
+  const isCommWarning = isFocusing && zone === "tier1_warning";
+  const isSnoozed = isFocusing && zone === "snoozed";
 
   let accentHex = "#3FB950";
   let statusText = "Tracking on";
   if (!trackingEnabled) {
     accentHex = "#6E7681";
     statusText = "Tracking paused";
-  } else if (isDrifting) {
+  } else if (isSocialDistraction) {
+    accentHex = "#F85149";
+    statusText = "Return to goal";
+  } else if (isCommWarning) {
     accentHex = "#D29922";
-    statusText = "Off-task drift";
+    statusText = "Message check";
+  } else if (isSnoozed) {
+    accentHex = "#3FB950";
+    statusText = "Snoozed";
   } else if (isFocusing) {
     accentHex = "#58A6FF";
     statusText = "Focusing";
@@ -150,6 +190,12 @@ export default function FloatingWidget() {
     accentHex = "#6E7681";
     statusText = "Idle / Away";
   }
+
+  const liveAnnouncement = isSocialDistraction
+    ? `Distraction alert: ${focusState?.targetLabel || currentActivity?.app || "off-task feed"}. Return to ${focusState?.activeTask?.title || "your goal"}.`
+    : isCommWarning
+      ? `Communication check on ${focusState?.targetLabel || currentActivity?.app || "messaging"}. Ignore or allow for this session.`
+      : "";
 
   const totals = analytics?.totals;
   const totalTracked = totals?.totalTrackedSeconds ?? 0;
@@ -161,6 +207,9 @@ export default function FloatingWidget() {
   if (!expanded) {
     return (
       <div className="w-screen h-screen flex items-center justify-center bg-transparent select-none overflow-hidden">
+        <div aria-live="polite" className="sr-only">
+          {liveAnnouncement}
+        </div>
         <button
           type="button"
           onPointerDown={handlePointerDown}
@@ -169,10 +218,27 @@ export default function FloatingWidget() {
           onPointerCancel={() => handlePointerUp(false)}
           title={`LiveOS — ${statusText}${currentActivity?.app ? ` (${currentActivity.app})` : ""}. Click to inspect or drag to move.`}
           aria-label="LiveOS Floating Status Orb"
-          style={{ borderColor: accentHex }}
-          className="w-14 h-14 rounded-2xl border-2 bg-[#10151C]/95 shadow-[0_6px_20px_rgba(0,0,0,0.6)] flex flex-col items-center justify-center gap-1 cursor-grab active:cursor-grabbing hover:brightness-110 transition-all"
+          style={{
+            borderColor: accentHex,
+            boxShadow: isSocialDistraction
+              ? "0 0 18px rgba(248, 81, 73, 0.55)"
+              : isCommWarning
+                ? "0 0 14px rgba(210, 153, 34, 0.4)"
+                : "0 6px 20px rgba(0, 0, 0, 0.6)",
+          }}
+          className={`w-14 h-14 rounded-2xl border-2 bg-[#10151C]/95 flex flex-col items-center justify-center gap-1 cursor-grab active:cursor-grabbing hover:brightness-110 transition-colors ${
+            isSocialDistraction ? "liveos-orb-alert-pulse" : ""
+          }`}
         >
-          <LogoIcon className="w-6 h-6 text-[#58A6FF]" />
+          <LogoIcon
+            className={`w-6 h-6 ${
+              isSocialDistraction
+                ? "text-[#F85149]"
+                : isCommWarning
+                  ? "text-[#D29922]"
+                  : "text-[#58A6FF]"
+            }`}
+          />
           <span
             className="w-2 h-2 rounded-full"
             style={{ backgroundColor: accentHex }}
@@ -184,14 +250,26 @@ export default function FloatingWidget() {
 
   return (
     <div className="w-screen h-screen p-1.5 bg-transparent select-none overflow-hidden">
-      <section className="w-full h-full rounded-xl border border-[#30363D] bg-[#161B22] text-[#E6EDF3] shadow-2xl p-3.5 flex flex-col justify-between">
+      <div aria-live="polite" className="sr-only">
+        {liveAnnouncement}
+      </div>
+      <section
+        style={{
+          borderColor: isSocialDistraction
+            ? "rgba(248, 81, 73, 0.65)"
+            : isCommWarning
+              ? "rgba(210, 153, 34, 0.55)"
+              : "#30363D",
+        }}
+        className="w-full h-full rounded-xl border bg-[#161B22] text-[#E6EDF3] shadow-2xl p-3 flex flex-col justify-between gap-2"
+      >
         {/* Draggable header */}
         <header
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={() => handlePointerUp(false)}
           onPointerCancel={() => handlePointerUp(false)}
-          className="flex items-center justify-between gap-2 pb-2 border-b border-[#30363D] cursor-grab active:cursor-grabbing"
+          className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#30363D] cursor-grab active:cursor-grabbing shrink-0"
         >
           <div className="flex items-center gap-2 min-w-0">
             <span
@@ -217,8 +295,80 @@ export default function FloatingWidget() {
           </button>
         </header>
 
-        {/* Live current window (view-focused) */}
-        <div className="rounded-lg border border-[#30363D] bg-[#0D1117] p-2.5 space-y-1.5 min-w-0">
+        {/* Tier 2 Red Social / Distraction Prompt */}
+        {isSocialDistraction && focusState?.activeTask && (
+          <div className="rounded-lg border border-[#F85149]/55 bg-[#49191B]/75 px-2.5 py-2 space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#F85149]">
+                RETURN TO YOUR GOAL
+              </span>
+              <span className="text-[11px] font-semibold tabular-nums text-[#F85149]">
+                {focusState.driftSeconds}s drift
+              </span>
+            </div>
+            <p className="text-xs text-[#E6EDF3] truncate">
+              Close {focusState.targetLabel || currentActivity?.app} and resume{" "}
+              <span className="font-semibold">{focusState.activeTask.title}</span>.
+            </p>
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                data-no-drag="true"
+                onClick={handleOpenApp}
+                className={`${buttonDanger} py-1 px-2.5 text-[11px] flex-1 cursor-pointer`}
+              >
+                Back to Goal
+              </button>
+              <button
+                type="button"
+                data-no-drag="true"
+                onClick={handleStopFocus}
+                className={`${buttonSecondary} py-1 px-2.5 text-[11px] cursor-pointer`}
+              >
+                End Focus
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Tier 1 Amber Communication Check Prompt */}
+        {isCommWarning && focusState?.activeTask && (
+          <div className="rounded-lg border border-[#D29922]/55 bg-[#4A3B1A]/65 px-2.5 py-2 space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#D29922]">
+                COMMUNICATION CHECK
+              </span>
+              <span className="text-[11px] text-[#E6EDF3] truncate max-w-[140px]">
+                {focusState.targetLabel || currentActivity?.app}
+              </span>
+            </div>
+            <p className="text-xs text-[#E6EDF3] truncate">
+              Important for{" "}
+              <span className="font-semibold">{focusState.activeTask.title}</span>?
+            </p>
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                data-no-drag="true"
+                onClick={() => handleSnooze(5)}
+                className={`${buttonSecondary} py-1 px-2.5 text-[11px] flex-1 cursor-pointer`}
+              >
+                Ignore 5m
+              </button>
+              <button
+                type="button"
+                data-no-drag="true"
+                onClick={() => handleSnooze(0)}
+                className={`${buttonSecondary} py-1 px-2.5 text-[11px] flex-1 cursor-pointer`}
+              >
+                Allow Session
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Live current window */}
+        <div className="rounded-lg border border-[#30363D] bg-[#0D1117] px-2.5 py-2 space-y-1 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#58A6FF]">
               NOW ACTIVE
@@ -241,14 +391,14 @@ export default function FloatingWidget() {
               <p className="text-xs text-[#8B949E] truncate">
                 {currentActivity.title}
               </p>
-              {currentActivity.rationale && (
+              {currentActivity.rationale && !isSocialDistraction && !isCommWarning && (
                 <p className="text-[11px] text-[#6E7681] truncate">
                   Why: {currentActivity.rationale}
                 </p>
               )}
             </div>
           ) : (
-            <p className="text-xs text-[#8B949E] py-1">
+            <p className="text-xs text-[#8B949E] py-0.5">
               {trackingEnabled
                 ? "Waiting for active window or browser tab..."
                 : "Desktop tracking paused in Privacy controls."}
@@ -257,7 +407,7 @@ export default function FloatingWidget() {
         </div>
 
         {/* Focus / Daily Streak Strip */}
-        <div className="rounded-lg border border-[#30363D] bg-[#0D1117] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+        <div className="rounded-lg border border-[#30363D] bg-[#0D1117] px-3 py-1.5 flex items-center justify-between gap-2 text-xs shrink-0">
           {isFocusing && focusState?.activeTask ? (
             <>
               <span className="text-[#E6EDF3] truncate">
@@ -265,10 +415,18 @@ export default function FloatingWidget() {
               </span>
               <span
                 className={`font-semibold tabular-nums shrink-0 ${
-                  isDrifting ? "text-[#D29922]" : "text-[#58A6FF]"
+                  isSocialDistraction
+                    ? "text-[#F85149]"
+                    : isCommWarning
+                      ? "text-[#D29922]"
+                      : isSnoozed
+                        ? "text-[#3FB950]"
+                        : "text-[#58A6FF]"
                 }`}
               >
-                {focusState.driftSeconds}s / {focusState.thresholdSeconds}s
+                {isSnoozed
+                  ? "Snoozed"
+                  : `${focusState.driftSeconds}s / ${focusState.thresholdSeconds}s`}
               </span>
             </>
           ) : (
@@ -285,15 +443,15 @@ export default function FloatingWidget() {
         </div>
 
         {/* Footer with Open App shortcut */}
-        <footer className="flex items-center justify-between gap-2 pt-0.5">
+        <footer className="flex items-center justify-between gap-2 pt-0.5 shrink-0">
           <span className="text-[11px] text-[#6E7681] truncate">
-            Always on top · View only
+            {isFocusing ? "Focus Guard · 3-Zone active" : "Always on top · Live status"}
           </span>
           <button
             type="button"
             data-no-drag="true"
             onClick={handleOpenApp}
-            className={`${buttonPrimary} py-1 px-3 text-xs shrink-0`}
+            className={`${buttonPrimary} py-1 px-3 text-xs shrink-0 cursor-pointer`}
           >
             Open App →
           </button>

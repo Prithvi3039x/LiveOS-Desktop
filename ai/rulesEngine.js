@@ -84,7 +84,7 @@ const TITLE_RESEARCH_PATTERN =
   /\b(arxiv|paper|research|benchmark|whitepaper|abstract|thesis|survey|study|rfc \d+)\b/i;
 
 const TITLE_ENTERTAINMENT_PATTERN =
-  /(#shorts\b|\byoutube shorts\b|\bofficial trailer\b|\bmusic video\b|\bgameplay\b|\bvlog\b|\bhighlights\b|\bstandup\b|\bcomedy\b|\bmeme\b|\blivestream\b|\bepisode \d+\b)/i;
+  /(#shorts\b|\byoutube shorts\b|\binstagram reels\b|\bfacebook watch\b|\bofficial trailer\b|\bmusic video\b|\bgameplay\b|\bvlog\b|\bhighlights\b|\bstandup\b|\bcomedy\b|\bmeme\b|\blivestream\b|\bepisode \d+\b)/i;
 
 function classifyByRules({ app = "", title = "", domain = "" } = {}) {
   const cleanDomain = String(domain || "")

@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld("liveOS", {
   startFocus: (taskId, thresholdSeconds, options) =>
     ipcRenderer.invoke("start-focus", taskId, thresholdSeconds, options),
   stopFocus: () => ipcRenderer.invoke("stop-focus"),
+  snoozeFocusTarget: (targetKey, durationMinutes) =>
+    ipcRenderer.invoke("snooze-focus-target", targetKey, durationMinutes),
+  clearFocusSnooze: (targetKey) => ipcRenderer.invoke("clear-focus-snooze", targetKey),
   onFocusGuardUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("focus-guard-update", handler);
@@ -80,6 +83,11 @@ contextBridge.exposeInMainWorld("liveOS", {
 
   moveWidget: (x, y) => ipcRenderer.send("move-widget", { x, y }),
   setWidgetExpanded: (expanded) => ipcRenderer.invoke("set-widget-expanded", Boolean(expanded)),
+  onWidgetExpandedChanged: (callback) => {
+    const handler = (_, expanded) => callback(Boolean(expanded));
+    ipcRenderer.on("widget-expanded-changed", handler);
+    return () => ipcRenderer.removeListener("widget-expanded-changed", handler);
+  },
   openMainApp: () => ipcRenderer.invoke("open-main-app"),
   onKeyStatusUpdate: (callback) => {
     const handler = (_, data) => callback(data);
