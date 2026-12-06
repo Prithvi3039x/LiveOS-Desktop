@@ -1,0 +1,75 @@
+{
+  "name": "liveos",
+  "version": "1.1.0",
+  "description": "Privacy-first desktop focus coach and goal planner powered by Chrome Gemini Nano and Google Gemini",
+  "author": "Prithvi",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "dev": "concurrently -k \"npm.cmd --prefix frontend run dev\" \"wait-on http://localhost:5173 && node scripts/launch-electron.js\"",
+    "start": "node scripts/launch-electron.js",
+    "build:frontend": "npm.cmd --prefix frontend run build",
+    "start:prod": "npm.cmd run build:frontend && node scripts/launch-electron.js",
+    "pack:dir": "npm.cmd run build:frontend && electron-builder --dir",
+    "dist": "npm.cmd run build:frontend && electron-builder --win",
+    "test": "node --test tests/*.test.js",
+    "lint": "eslint .",
+    "format": "prettier --write \"**/*.{js,mjs,json,md,yml}\"",
+    "format:check": "prettier --check \"**/*.{js,mjs,json,md,yml}\""
+  },
+  "build": {
+    "appId": "com.liveos.app",
+    "productName": "LiveOS",
+    "npmRebuild": false,
+    "asarUnpack": [
+      "node_modules/get-windows/**"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "ai/**/*",
+      "browser/**/*",
+      "database/**/*.js",
+      "frontend/dist/**/*",
+      "!**/*.db",
+      "!**/*.db-*",
+      "!.env"
+    ],
+    "extraResources": [
+      {
+        "from": "browser-extension",
+        "to": "browser-extension"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    }
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0",
+    "get-windows": "^10.0.0",
+    "ws": "^8.21.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "concurrently": "^10.1.0",
+    "electron": "^41.2.1",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.3.0",
+    "globals": "^17.6.0",
+    "prettier": "^3.5.3",
+    "wait-on": "^9.5.1"
+  }
+}

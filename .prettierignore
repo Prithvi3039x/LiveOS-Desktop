@@ -1,0 +1,8 @@
+node_modules
+frontend/node_modules
+frontend/dist
+dist
+coverage
+.local-data
+package-lock.json
+frontend/package-lock.json
