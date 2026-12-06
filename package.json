@@ -1,5 +1,5 @@
 {
-  "name": "liveos",
+  "name": "liveos-desktop",
   "version": "1.1.0",
   "description": "Privacy-first desktop focus coach and goal planner powered by Chrome Gemini Nano and Google Gemini",
   "author": "Prithvi",
@@ -18,7 +18,7 @@
     "format:check": "prettier --check \"**/*.{js,mjs,json,md,yml}\""
   },
   "build": {
-    "appId": "com.liveos.app",
+    "appId": "com.liveos.desktop",
     "productName": "LiveOS",
     "npmRebuild": false,
     "asarUnpack": [

@@ -45,7 +45,7 @@ let isIdle = false;
 let activeWindowFn = null;
 
 if (process.platform === "win32") {
-  app.setAppUserModelId("com.liveos.app");
+  app.setAppUserModelId("com.liveos.desktop");
 }
 
 async function getActiveWindowInfo() {
