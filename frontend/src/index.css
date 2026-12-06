@@ -1,0 +1,242 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0d1117;
+  --bg-rail: #10151c;
+  --bg-surface: #161b22;
+  --bg-info: #111e2e;
+  --border-default: #30363d;
+  --border-info: #294569;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-tertiary: #6e7681;
+  --accent-blue: #58a6ff;
+  --accent-green: #3fb950;
+  --accent-amber: #d29922;
+  --accent-red: #f85149;
+  --accent-violet: #bc8cff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+html.liveos-widget-mode,
+html.liveos-widget-mode body {
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden !important;
+}
+
+select option {
+  background: #161b22;
+  color: #e6edf3;
+}
+
+.main-scroll {
+  scrollbar-gutter: stable;
+  scrollbar-color: #30363d #0d1117;
+  scrollbar-width: thin;
+}
+
+/* Scrollbar-free horizontal timeline (Figma-clean crisp blocks) */
+.timeline-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.timeline-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 2px;
+}
+
+/* Native <dialog> modal scroll containment (top-layer safe) */
+dialog.liveos-dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  background: #161b22;
+  color: #e6edf3;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+
+dialog.liveos-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(6, 10, 15, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+/* Accessible toggle switch styling (native checkbox with role="switch") */
+input.liveos-switch {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  inline-size: 40px;
+  block-size: 22px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  border: 1px solid #30363d;
+  background: #0d1117;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+input.liveos-switch::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 2px;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 9999px;
+  background: #8b949e;
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+input.liveos-switch:checked {
+  background: #238636;
+  border-color: #3fb950;
+}
+
+input.liveos-switch:checked::before {
+  transform: translateX(18px);
+  background: #ffffff;
+}
+
+input.liveos-switch:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 2px;
+}
+
+/* Native accessible progress bars */
+progress.liveos-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  inline-size: 100%;
+  block-size: 0.42rem;
+  border-radius: 1e5px;
+  background: #21262d;
+}
+
+progress.liveos-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.liveos-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill, #58a6ff);
+  border-radius: 1e5px;
+  transition: inline-size 0.3s ease;
+}
+
+progress.liveos-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill, #58a6ff);
+  border-radius: 1e5px;
+  transition: inline-size 0.3s ease;
+}
+
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(460px, 75vh);
+  container-type: inline-size;
+}
+
+.ledger-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  --label-1: "When";
+  --label-2: "Type / Model";
+  --label-3: "Sent (Redacted)";
+  --label-4: "Withheld";
+  --label-5: "Status";
+}
+
+.ledger-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: #10151c;
+}
+
+.ledger-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  background: #161b22;
+}
+
+@container (width < 600px) {
+  .ledger-table,
+  .ledger-table thead,
+  .ledger-table tbody,
+  .ledger-table tr,
+  .ledger-table th,
+  .ledger-table td {
+    display: block;
+  }
+
+  .ledger-table thead {
+    display: none;
+  }
+
+  .ledger-table tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid #30363d;
+    border-radius: 0.75rem;
+    padding: 0.5rem;
+    background: #161b22;
+  }
+
+  .ledger-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: #10151c;
+    border-radius: 0.375rem;
+  }
+
+  .ledger-table td:nth-child(2)::before {
+    content: var(--label-2) ": ";
+    font-weight: 600;
+    color: #8b949e;
+  }
+
+  .ledger-table td:nth-child(3)::before {
+    content: var(--label-3) ": ";
+    font-weight: 600;
+    color: #8b949e;
+  }
+
+  .ledger-table td:nth-child(4)::before {
+    content: var(--label-4) ": ";
+    font-weight: 600;
+    color: #8b949e;
+  }
+
+  .ledger-table td:nth-child(5)::before {
+    content: var(--label-5) ": ";
+    font-weight: 600;
+    color: #8b949e;
+  }
+}
