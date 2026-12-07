@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FocusGuardState } from "../types/liveOS";
 import { FocusTimerIcon } from "./FigmaPrimitives";
-import { buttonSecondary } from "./ui";
+import { buttonDanger, buttonSecondary } from "./ui";
 
 type Props = {
   trackingEnabled?: boolean;
@@ -9,6 +9,8 @@ type Props = {
 
 export default function FocusBanner({ trackingEnabled = true }: Props) {
   const [focusState, setFocusState] = useState<FocusGuardState | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -16,7 +18,12 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
       if (active) setFocusState(state);
     });
     const unsubscribe = window.liveOS.onFocusGuardUpdate((state) => {
-      setFocusState(state);
+      setFocusState((prev) => {
+        if (prev?.targetKey !== state?.targetKey || prev?.zone !== state?.zone) {
+          setActionError(null);
+        }
+        return state;
+      });
     });
     return () => {
       active = false;
@@ -43,6 +50,40 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
   async function handleClearSnooze(targetKey: string) {
     const next = await window.liveOS.clearFocusSnooze?.(targetKey);
     if (next) setFocusState(next);
+  }
+
+  async function handleCloseDistractionTab() {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const res = await window.liveOS.closeDistractionTab?.();
+      if (res?.state) setFocusState(res.state);
+      if (!res?.ok) {
+        setActionError(res?.error || "Could not close distracting tab.");
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not close distracting tab."
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleReturnToWork() {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await window.liveOS.returnToWork?.();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not switch back to work."
+      );
+    } finally {
+      setActionBusy(false);
+    }
   }
 
   const zone = focusState.zone;
@@ -105,6 +146,10 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
                   : `3-Zone guard active · Work & search tabs allowed silently (${focusState.thresholdSeconds}s drift threshold)`}
         </p>
 
+        {actionError && (
+          <p className="text-xs text-[#F85149] truncate">{actionError}</p>
+        )}
+
         {activeSnoozes.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             {activeSnoozes.map((entry) => (
@@ -128,6 +173,28 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {isSocial && focusState.canCloseTab && (
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={handleCloseDistractionTab}
+            className={`${buttonDanger} text-xs py-1 disabled:opacity-60`}
+          >
+            {actionBusy ? "Closing..." : "Close Tab"}
+          </button>
+        )}
+        {isSocial && !focusState.canCloseTab && (
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={handleReturnToWork}
+            className={`${buttonDanger} text-xs py-1 disabled:opacity-60`}
+          >
+            {focusState.targetType === "desktop"
+              ? "Minimize & Return"
+              : "Back to Work"}
+          </button>
+        )}
         {isCommWarning && focusState.targetKey && (
           <>
             <button

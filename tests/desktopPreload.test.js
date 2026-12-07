@@ -65,6 +65,8 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
     "stopFocus",
     "snoozeFocusTarget",
     "clearFocusSnooze",
+    "closeDistractionTab",
+    "returnToWork",
     "getTasks",
     "createTask",
     "getKeyStatus",
@@ -104,6 +106,18 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
   assert.deepStrictEqual(invoked[2], {
     channel: "clear-focus-snooze",
     args: ["domain:web.whatsapp.com"],
+  });
+
+  exposedApi.closeDistractionTab();
+  assert.deepStrictEqual(invoked[3], {
+    channel: "close-distraction-tab",
+    args: [],
+  });
+
+  exposedApi.returnToWork();
+  assert.deepStrictEqual(invoked[4], {
+    channel: "return-to-work",
+    args: [],
   });
 
   exposedApi.moveWidget(120, 240);

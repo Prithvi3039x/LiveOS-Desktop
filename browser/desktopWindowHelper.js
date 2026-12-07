@@ -1,0 +1,94 @@
+const { execFile } = require("child_process");
+
+function isValidHwnd(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function buildWin32SwitchScript({ distractHwnd = null, workHwnd = null } = {}) {
+  const validDistract = isValidHwnd(distractHwnd) ? distractHwnd : null;
+  const validWork = isValidHwnd(workHwnd) && workHwnd !== validDistract ? workHwnd : null;
+
+  if (!validDistract && !validWork) {
+    return null;
+  }
+
+  const lines = [
+    '$sig = \'[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);\';',
+    "$w = Add-Type -MemberDefinition $sig -Name Win32FocusSwitch -Namespace LiveOS -PassThru;",
+  ];
+
+  if (validDistract) {
+    lines.push(
+      `if ($w::IsWindow([IntPtr]${validDistract})) { $null = $w::ShowWindowAsync([IntPtr]${validDistract}, 6) };`
+    );
+  }
+  if (validWork) {
+    lines.push(
+      `if ($w::IsWindow([IntPtr]${validWork})) { $null = $w::ShowWindowAsync([IntPtr]${validWork}, 9); if ($w::SetForegroundWindow([IntPtr]${validWork})) { Write-Output 'FOCUSED' } };`
+    );
+  }
+
+  return lines.join(" ");
+}
+
+function switchBackToWorkWindow({
+  distractHwnd = null,
+  workHwnd = null,
+  platform = process.platform,
+  execFileFn = execFile,
+  timeoutMs = 2500,
+} = {}) {
+  if (platform !== "win32") {
+    return Promise.resolve({
+      ok: false,
+      minimizedDistraction: false,
+      focusedWorkWindow: false,
+    });
+  }
+
+  const validDistract = isValidHwnd(distractHwnd) ? distractHwnd : null;
+  const validWork = isValidHwnd(workHwnd) && workHwnd !== validDistract ? workHwnd : null;
+  const script = buildWin32SwitchScript({
+    distractHwnd: validDistract,
+    workHwnd: validWork,
+  });
+
+  if (!script) {
+    return Promise.resolve({
+      ok: false,
+      minimizedDistraction: false,
+      focusedWorkWindow: false,
+    });
+  }
+
+  return new Promise((resolve) => {
+    execFileFn(
+      "powershell.exe",
+      ["-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+      { timeout: timeoutMs, windowsHide: true },
+      (err, stdout = "") => {
+        if (err) {
+          resolve({
+            ok: false,
+            minimizedDistraction: false,
+            focusedWorkWindow: false,
+            error: err.message,
+          });
+          return;
+        }
+        const focusedWorkWindow = Boolean(validWork && String(stdout).includes("FOCUSED"));
+        resolve({
+          ok: true,
+          minimizedDistraction: Boolean(validDistract),
+          focusedWorkWindow,
+        });
+      }
+    );
+  });
+}
+
+module.exports = {
+  isValidHwnd,
+  buildWin32SwitchScript,
+  switchBackToWorkWindow,
+};

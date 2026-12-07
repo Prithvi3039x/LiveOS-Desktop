@@ -16,4 +16,7 @@ test("browser extension uses Manifest V3, minimal permissions, loopback bridge, 
   assert.ok(backgroundSrc.includes("globalThis.LanguageModel"));
   assert.ok(backgroundSrc.includes("tab.incognito"));
   assert.ok(backgroundSrc.includes("session?.destroy()"));
+  assert.ok(backgroundSrc.includes("socket.onmessage"));
+  assert.ok(backgroundSrc.includes("chrome.tabs.remove"));
+  assert.ok(backgroundSrc.includes("command-result"));
 });

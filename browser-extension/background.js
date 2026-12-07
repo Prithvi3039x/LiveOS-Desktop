@@ -31,7 +31,19 @@ function detectBrowserName() {
 }
 
 function cleanDomain(hostname) {
-  return (hostname || "").replace(/^www\./, "");
+  return String(hostname || "")
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, "")
+    .replace(/^www\./, "");
+}
+
+function domainMatchesExpected(actualDomain, expectedDomain) {
+  const actual = cleanDomain(actualDomain);
+  const expected = cleanDomain(expectedDomain);
+  if (!expected) return true;
+  if (!actual) return false;
+  return actual === expected || actual.endsWith(`.${expected}`) || expected.endsWith(`.${actual}`);
 }
 
 function cleanTitle(title) {
@@ -65,7 +77,24 @@ function connectSocket() {
       reconnectTimer = null;
     }
     console.log("Connected to LiveOS Bridge");
+    try {
+      await chrome.storage.session.remove("lastPayloadKey");
+    } catch {
+      // Ignore storage reset error
+    }
     await syncCurrentActiveTab();
+  };
+
+  socket.onmessage = async (event) => {
+    try {
+      const cmd = JSON.parse(event.data);
+      if (!cmd || typeof cmd !== "object") return;
+      if (cmd.type === "close-tab") {
+        await handleCloseTabCommand(cmd);
+      }
+    } catch (err) {
+      console.warn("Failed to process LiveOS bridge command:", err?.message || err);
+    }
   };
 
   socket.onclose = () => {
@@ -156,6 +185,75 @@ function sendIfOpen(data) {
   return true;
 }
 
+async function handleCloseTabCommand(cmd) {
+  const requestId = cmd.requestId ? String(cmd.requestId) : "";
+  const tabId = Number(cmd.tabId);
+  const expectedDomain = cleanDomain(cmd.expectedDomain || "");
+
+  if (!Number.isInteger(tabId) || tabId < 0) {
+    sendIfOpen({
+      type: "command-result",
+      requestId,
+      action: "close-tab",
+      ok: false,
+      error: "Invalid tabId.",
+    });
+    return;
+  }
+
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (expectedDomain && expectedDomain !== "incognito" && tab?.url) {
+      let currentHost = "";
+      try {
+        currentHost = cleanDomain(new URL(tab.url).hostname);
+      } catch {
+        currentHost = "";
+      }
+      if (!domainMatchesExpected(currentHost, expectedDomain)) {
+        sendIfOpen({
+          type: "command-result",
+          requestId,
+          action: "close-tab",
+          ok: false,
+          tabId,
+          error: "Active tab changed before closing.",
+        });
+        return;
+      }
+    }
+
+    await chrome.tabs.remove(tabId);
+    try {
+      await chrome.storage.session.remove("lastPayloadKey");
+    } catch {
+      // Ignore storage clear failure
+    }
+
+    sendIfOpen({
+      type: "command-result",
+      requestId,
+      action: "close-tab",
+      ok: true,
+      tabId,
+      domain: expectedDomain,
+    });
+
+    setTimeout(() => {
+      syncCurrentActiveTab();
+    }, 150);
+  } catch (err) {
+    sendIfOpen({
+      type: "command-result",
+      requestId,
+      action: "close-tab",
+      ok: false,
+      tabId,
+      error: err?.message || "Tab could not be closed.",
+    });
+  }
+}
+
 async function emitTabPayload(tab) {
   if (!tab || !tab.url) return;
 
@@ -169,23 +267,32 @@ async function emitTabPayload(tab) {
       ? parsedUrl.protocol.replace(":", "")
       : cleanDomain(parsedUrl.hostname);
 
+    const tabId = Number.isInteger(tab.id) && tab.id >= 0 ? tab.id : null;
+    const windowId = Number.isInteger(tab.windowId) && tab.windowId >= 0 ? tab.windowId : null;
+
     const payload = tab.incognito
       ? {
+          type: "tab-context",
           browser: detectBrowserName(),
+          tabId,
+          windowId,
           domain: "incognito",
           title: "Private browsing",
           incognito: true,
           timestamp: Date.now(),
         }
       : {
+          type: "tab-context",
           browser: detectBrowserName(),
+          tabId,
+          windowId,
           domain,
           title: cleanTitle(tab.title || domain),
           incognito: false,
           timestamp: Date.now(),
         };
 
-    const dedupeKey = `${payload.browser}|${payload.domain}|${payload.title}|${payload.incognito}`;
+    const dedupeKey = `${payload.browser}|${payload.tabId ?? ""}|${payload.domain}|${payload.title}|${payload.incognito}`;
     const stored = await chrome.storage.session.get("lastPayloadKey");
     if (stored.lastPayloadKey === dedupeKey) {
       return;

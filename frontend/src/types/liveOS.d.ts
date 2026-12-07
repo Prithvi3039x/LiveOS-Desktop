@@ -66,9 +66,26 @@ export type FocusGuardState = {
   targetKey?: string | null;
   targetLabel?: string | null;
   targetType?: "browser" | "desktop" | null;
+  targetDomain?: string | null;
+  targetTabId?: number | null;
+  canCloseTab?: boolean;
   zoneReason?: string | null;
   snoozedUntil?: number | null;
   activeSnoozes?: FocusSnoozeEntry[];
+};
+
+export type BrowserActionResult = {
+  ok: boolean;
+  tabId?: number | null;
+  error?: string | null;
+  state?: FocusGuardState;
+};
+
+export type ReturnToWorkResult = {
+  ok: boolean;
+  minimizedDistraction?: boolean;
+  focusedTarget?: string;
+  error?: string | null;
 };
 
 export type StartFocusOptions = {
@@ -309,6 +326,8 @@ type LiveOSApi = {
     durationMinutes?: number | null
   ) => Promise<FocusGuardState>;
   clearFocusSnooze?: (targetKey: string) => Promise<FocusGuardState>;
+  closeDistractionTab?: () => Promise<BrowserActionResult>;
+  returnToWork?: () => Promise<ReturnToWorkResult>;
   onFocusGuardUpdate: (callback: (data: FocusGuardState) => void) => () => void;
 
   getTasks: () => Promise<Task[]>;

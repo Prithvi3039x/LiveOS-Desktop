@@ -6,8 +6,10 @@ const { app, BrowserWindow, ipcMain, Notification, powerMonitor, screen } = requ
 const {
   startBrowserBridge,
   getBrowserContext,
+  closeBrowserTab,
   closeBrowserBridge,
 } = require("./browser/browserBridge");
+const { switchBackToWorkWindow } = require("./browser/desktopWindowHelper");
 const { initDatabase, closeDatabase } = require("./database/database");
 const sessionRepository = require("./database/sessionRepository");
 const planningRepository = require("./database/planningRepository");
@@ -32,7 +34,7 @@ const MIN_SESSION_DURATION_SECONDS = 3;
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
 const ORB_SIZE = 68;
 const WIDGET_EXPANDED_WIDTH = 364;
-const WIDGET_EXPANDED_HEIGHT = 332;
+const WIDGET_EXPANDED_HEIGHT = 348;
 
 let win = null;
 let widgetWin = null;
@@ -45,6 +47,8 @@ let trackingTimer = null;
 let isPolling = false;
 let isIdle = false;
 let activeWindowFn = null;
+let lastWorkWindowId = null;
+let lastDistractingWindowId = null;
 
 if (process.platform === "win32") {
   app.setAppUserModelId("com.liveos.desktop");
@@ -267,6 +271,7 @@ function extractCurrentActivity(activeWin) {
       app: appName,
       domain,
       title,
+      tabId: Number.isInteger(browserContext.tabId) ? browserContext.tabId : null,
       incognito: Boolean(browserContext.incognito),
       nanoClassification: browserContext.nanoClassification || null,
     };
@@ -276,6 +281,7 @@ function extractCurrentActivity(activeWin) {
     app: appName,
     domain: "",
     title: activeWin.title || appName,
+    tabId: null,
     incognito: false,
     nanoClassification: null,
   };
@@ -320,8 +326,33 @@ function assertTrustedIpcSender(event) {
   throw new Error("Untrusted IPC sender.");
 }
 
-function applyFocusGuardEvaluation({ category, app: appName, domain = "", title, idle }) {
-  const evaluation = focusGuard.evaluate({ category, app: appName, domain, title, idle });
+function applyFocusGuardEvaluation({
+  category,
+  app: appName,
+  domain = "",
+  title,
+  tabId = null,
+  windowId = null,
+  idle,
+}) {
+  const evaluation = focusGuard.evaluate({
+    category,
+    app: appName,
+    domain,
+    title,
+    tabId,
+    idle,
+  });
+  if (!idle && Number.isSafeInteger(windowId) && windowId > 0) {
+    if (evaluation.zone === "allowed" || evaluation.zone === "snoozed") {
+      lastWorkWindowId = windowId;
+      if (lastDistractingWindowId === windowId) {
+        lastDistractingWindowId = null;
+      }
+    } else if (evaluation.zone === "tier1_warning" || evaluation.zone === "tier2_social") {
+      lastDistractingWindowId = windowId;
+    }
+  }
   if (evaluation.onTaskDeltaSeconds > 0 && evaluation.state.activePlanBlock?.id) {
     try {
       planRepository.incrementBlockSeconds(
@@ -466,13 +497,15 @@ function checkpointActiveSession() {
 function handleBrowserContextUpdate(ctx) {
   if (!ctx) return;
 
+  const nextTabId = Number.isInteger(ctx.tabId) ? ctx.tabId : null;
+
   // Trigger quick re-evaluation when user switches active browser tab/domain
   if (
     trackingTimer &&
     !isPolling &&
     currentSession &&
     isBrowserApp(currentSession.app) &&
-    currentSession.domain !== (ctx.domain || "")
+    (currentSession.domain !== (ctx.domain || "") || (currentSession.tabId ?? null) !== nextTabId)
   ) {
     pollOnce();
     return;
@@ -520,6 +553,8 @@ function handleBrowserContextUpdate(ctx) {
         app: currentSession.app,
         domain: currentSession.domain,
         title: currentSession.title,
+        tabId: currentSession.tabId ?? null,
+        windowId: currentSession.windowId ?? null,
         idle: false,
       });
     }
@@ -560,12 +595,15 @@ async function pollOnce() {
       return;
     }
 
+    const activeWinHandle =
+      Number.isSafeInteger(activeWin?.id) && activeWin.id > 0 ? activeWin.id : null;
     const sensitive = isSensitiveActivity(activity);
     const displayActivity = sensitive
       ? {
           app: activity.app,
           domain: "",
           title: "Private activity (masked)",
+          tabId: null,
           incognito: true,
           nanoClassification: null,
         }
@@ -586,6 +624,8 @@ async function pollOnce() {
         app: displayActivity.app,
         domain: displayActivity.domain,
         title: displayActivity.title,
+        tabId: displayActivity.tabId ?? null,
+        windowId: activeWinHandle,
         category: initialSyncRule?.category || "other",
         confidence: initialSyncRule?.confidence || 0.5,
         rationale: sensitive
@@ -614,6 +654,8 @@ async function pollOnce() {
         app: sessionDraft.app,
         domain: sessionDraft.domain,
         title: sessionDraft.title,
+        tabId: sessionDraft.tabId,
+        windowId: sessionDraft.windowId,
         idle: false,
       });
 
@@ -651,6 +693,8 @@ async function pollOnce() {
               app: sessionDraft.app,
               domain: sessionDraft.domain,
               title: sessionDraft.title,
+              tabId: sessionDraft.tabId,
+              windowId: sessionDraft.windowId,
               idle: false,
             });
           }
@@ -659,12 +703,16 @@ async function pollOnce() {
           console.error("Async classification error:", err.message);
         });
     } else {
+      currentSession.tabId = displayActivity.tabId ?? null;
+      currentSession.windowId = activeWinHandle;
       checkpointActiveSession();
       applyFocusGuardEvaluation({
         category: currentSession.category,
         app: currentSession.app,
         domain: currentSession.domain,
         title: currentSession.title,
+        tabId: currentSession.tabId,
+        windowId: currentSession.windowId,
         idle: false,
       });
     }
@@ -751,6 +799,8 @@ function registerIpcHandlers() {
         app: currentSession.app,
         domain: currentSession.domain,
         title: currentSession.title,
+        tabId: currentSession.tabId ?? null,
+        windowId: currentSession.windowId ?? null,
         idle: isIdle,
       });
     }
@@ -824,6 +874,7 @@ function registerIpcHandlers() {
         emitToRenderer("active-plan-updated", updatedPlan);
       }
     }
+    lastDistractingWindowId = null;
     const state = focusGuard.startFocus(task, thresholdSeconds, resolvedOptions);
     emitToRenderer("focus-guard-update", state);
     return state;
@@ -831,6 +882,7 @@ function registerIpcHandlers() {
   ipcMain.handle("stop-focus", (event) => {
     assertTrustedIpcSender(event);
     const prevBlockId = focusGuard.getState().activePlanBlock?.id;
+    lastDistractingWindowId = null;
     const state = focusGuard.stopFocus();
     if (prevBlockId) {
       const existingBlock = planRepository.getPlanBlock(prevBlockId);
@@ -867,6 +919,8 @@ function registerIpcHandlers() {
         app: currentSession.app,
         domain: currentSession.domain,
         title: currentSession.title,
+        tabId: currentSession.tabId ?? null,
+        windowId: currentSession.windowId ?? null,
         idle: false,
       });
       state = focusGuard.getState();
@@ -874,6 +928,72 @@ function registerIpcHandlers() {
       emitToRenderer("focus-guard-update", state);
     }
     return state;
+  });
+  ipcMain.handle("close-distraction-tab", async (event) => {
+    assertTrustedIpcSender(event);
+    const state = focusGuard.getState();
+    if (!state.activeTask) {
+      return { ok: false, error: "Focus Guard is not active.", state };
+    }
+    if (state.targetType !== "browser" || state.targetTabId === null) {
+      return {
+        ok: false,
+        error: "Browser tab control requires the connected LiveOS Chrome/Edge extension.",
+        state,
+      };
+    }
+
+    const result = await closeBrowserTab({
+      tabId: state.targetTabId,
+      expectedDomain: state.targetDomain || "",
+    });
+    if (result.ok) {
+      if (widgetAutoExpandedByGuard && widgetExpanded) {
+        setWidgetExpandedState(false);
+        widgetAutoExpandedByGuard = false;
+      }
+      setTimeout(() => {
+        if (trackingTimer && !isPolling) {
+          pollOnce();
+        }
+      }, 250);
+    }
+    return { ...result, state: focusGuard.getState() };
+  });
+  ipcMain.handle("return-to-work", async (event) => {
+    assertTrustedIpcSender(event);
+    const switchResult = await switchBackToWorkWindow({
+      distractHwnd: lastDistractingWindowId,
+      workHwnd: lastWorkWindowId,
+    });
+    lastDistractingWindowId = null;
+
+    let focusedTarget = switchResult.focusedWorkWindow ? "previous-work-window" : "liveos-app";
+    if (!switchResult.focusedWorkWindow) {
+      if (!win || win.isDestroyed()) {
+        await createWindow();
+      } else if (win.isMinimized()) {
+        win.restore();
+      }
+      win.show();
+      win.focus();
+      focusedTarget = "liveos-app";
+    }
+
+    widgetAutoExpandedByGuard = false;
+    setWidgetExpandedState(false);
+
+    setTimeout(() => {
+      if (trackingTimer && !isPolling) {
+        pollOnce();
+      }
+    }, 250);
+
+    return {
+      ok: true,
+      minimizedDistraction: Boolean(switchResult.minimizedDistraction),
+      focusedTarget,
+    };
   });
 
   // Google AI, Security & Privacy IPCs

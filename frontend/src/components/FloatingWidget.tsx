@@ -22,6 +22,8 @@ export default function FloatingWidget() {
   const [focusState, setFocusState] = useState<FocusGuardState | null>(null);
   const [analytics, setAnalytics] = useState<ActivityAnalytics | null>(null);
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const dragRef = useRef({
     active: false,
@@ -60,7 +62,15 @@ export default function FloatingWidget() {
       setCurrentActivity(data);
     });
     const unsubFocus = window.liveOS.onFocusGuardUpdate((state) => {
-      setFocusState(state);
+      setFocusState((prev) => {
+        if (
+          prev?.targetKey !== state?.targetKey ||
+          prev?.zone !== state?.zone
+        ) {
+          setActionError(null);
+        }
+        return state;
+      });
     });
     const unsubStatus = window.liveOS.onKeyStatusUpdate?.((status) => {
       setKeyStatus(status);
@@ -157,8 +167,49 @@ export default function FloatingWidget() {
   }
 
   async function handleStopFocus() {
+    setActionError(null);
     const next = await window.liveOS.stopFocus();
     setFocusState(next);
+  }
+
+  async function handleCloseDistractionTab() {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const res = await window.liveOS.closeDistractionTab?.();
+      if (res?.state) {
+        setFocusState(res.state);
+      }
+      if (!res?.ok) {
+        setActionError(res?.error || "Could not close tab.");
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not close tab."
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleReturnToWork() {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      if (window.liveOS.returnToWork) {
+        await window.liveOS.returnToWork();
+      } else {
+        await handleOpenApp();
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not switch back."
+      );
+    } finally {
+      setActionBusy(false);
+    }
   }
 
   const trackingEnabled = keyStatus?.permissions?.activityTracking !== false;
@@ -307,27 +358,64 @@ export default function FloatingWidget() {
               </span>
             </div>
             <p className="text-xs text-[#E6EDF3] truncate">
-              Close {focusState.targetLabel || currentActivity?.app} and resume{" "}
+              {focusState.canCloseTab
+                ? `Close ${focusState.targetLabel || currentActivity?.app} and resume `
+                : focusState.targetType === "desktop"
+                  ? `Minimize ${focusState.targetLabel || currentActivity?.app} and resume `
+                  : `Leave ${focusState.targetLabel || currentActivity?.app} and resume `}
               <span className="font-semibold">{focusState.activeTask.title}</span>.
             </p>
             <div className="flex items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                data-no-drag="true"
-                onClick={handleOpenApp}
-                className={`${buttonDanger} py-1 px-2.5 text-[11px] flex-1 cursor-pointer`}
-              >
-                Back to Goal
-              </button>
-              <button
-                type="button"
-                data-no-drag="true"
-                onClick={handleStopFocus}
-                className={`${buttonSecondary} py-1 px-2.5 text-[11px] cursor-pointer`}
-              >
-                End Focus
-              </button>
+              {focusState.canCloseTab ? (
+                <>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    disabled={actionBusy}
+                    onClick={handleCloseDistractionTab}
+                    className={`${buttonDanger} py-1 px-2.5 text-[11px] flex-1 cursor-pointer disabled:opacity-60`}
+                  >
+                    {actionBusy ? "Closing..." : "Close Tab"}
+                  </button>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    disabled={actionBusy}
+                    onClick={handleReturnToWork}
+                    className={`${buttonSecondary} py-1 px-2.5 text-[11px] cursor-pointer disabled:opacity-60`}
+                  >
+                    Back to Work
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    disabled={actionBusy}
+                    onClick={handleReturnToWork}
+                    className={`${buttonDanger} py-1 px-2.5 text-[11px] flex-1 cursor-pointer disabled:opacity-60`}
+                  >
+                    {focusState.targetType === "desktop"
+                      ? "Minimize & Return"
+                      : "Back to Work"}
+                  </button>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    onClick={handleStopFocus}
+                    className={`${buttonSecondary} py-1 px-2.5 text-[11px] cursor-pointer`}
+                  >
+                    End Focus
+                  </button>
+                </>
+              )}
             </div>
+            {actionError && (
+              <p className="text-[11px] text-[#F85149] truncate">
+                {actionError}
+              </p>
+            )}
           </div>
         )}
 

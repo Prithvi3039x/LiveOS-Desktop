@@ -111,30 +111,51 @@ test("FocusGuard tracks 3-zone rules, drift notifications, snoozes, and auto-exp
     "tier1_warning"
   );
 
-  // Tier 2 (Social / Distraction Feeds): Instagram triggers red tier2_social immediately
+  // Tier 2 (Social / Distraction Feeds): Instagram triggers red tier2_social immediately with tabId
   guard.lastEvaluatedAt = Date.now() - 3_000;
   const instaFirst = guard.evaluate({
     category: "other",
     app: "Google Chrome",
     domain: "www.instagram.com",
     title: "Instagram Reels",
+    tabId: 88,
     idle: false,
   });
   assert.strictEqual(instaFirst.zone, "tier2_social");
   assert.strictEqual(instaFirst.shouldAutoExpandOrb, true);
   assert.strictEqual(instaFirst.state.targetLabel, "Instagram Reels");
+  assert.strictEqual(instaFirst.state.targetDomain, "instagram.com");
+  assert.strictEqual(instaFirst.state.targetTabId, 88);
+  assert.strictEqual(instaFirst.state.canCloseTab, true);
 
-  // YouTube #shorts also classifies immediately into tier2_social
+  // YouTube #shorts also classifies immediately into tier2_social with pure targetDomain
   guard.lastEvaluatedAt = Date.now() - 3_000;
   const shortsCheck = guard.evaluate({
     category: "other",
     app: "Google Chrome",
     domain: "youtube.com",
     title: "Comedy #shorts",
+    tabId: 91,
     idle: false,
   });
   assert.strictEqual(shortsCheck.zone, "tier2_social");
   assert.strictEqual(shortsCheck.state.targetLabel, "YouTube Shorts");
+  assert.strictEqual(shortsCheck.state.targetDomain, "youtube.com");
+  assert.strictEqual(shortsCheck.state.canCloseTab, true);
+
+  // Desktop distraction (non-browser) reports targetType desktop and canCloseTab false
+  guard.lastEvaluatedAt = Date.now() - 3_000;
+  const desktopDistraction = guard.evaluate({
+    category: "entertainment",
+    app: "Netflix",
+    title: "Netflix Desktop",
+    tabId: 91,
+    idle: false,
+  });
+  assert.strictEqual(desktopDistraction.zone, "tier2_social");
+  assert.strictEqual(desktopDistraction.state.targetType, "desktop");
+  assert.strictEqual(desktopDistraction.state.targetTabId, null);
+  assert.strictEqual(desktopDistraction.state.canCloseTab, false);
 
   // Reset drift via productive work before testing sustained 30s notification threshold
   guard.lastEvaluatedAt = Date.now() - 3_000;

@@ -166,6 +166,9 @@ class FocusGuard {
     this.targetKey = null;
     this.targetLabel = null;
     this.targetType = null;
+    this.targetDomain = null;
+    this.targetTabId = null;
+    this.canCloseTab = false;
     this.zoneReason = null;
     this.snoozedUntil = null;
     this.snoozes = new Map();
@@ -202,6 +205,9 @@ class FocusGuard {
     this.targetKey = null;
     this.targetLabel = null;
     this.targetType = null;
+    this.targetDomain = null;
+    this.targetTabId = null;
+    this.canCloseTab = false;
     this.zoneReason = null;
     this.snoozedUntil = null;
     this.snoozes.clear();
@@ -223,6 +229,9 @@ class FocusGuard {
     this.targetKey = null;
     this.targetLabel = null;
     this.targetType = null;
+    this.targetDomain = null;
+    this.targetTabId = null;
+    this.canCloseTab = false;
     this.zoneReason = null;
     this.snoozedUntil = null;
     this.snoozes.clear();
@@ -389,11 +398,24 @@ class FocusGuard {
     };
   }
 
-  evaluate({ category = "other", app = "", title = "", domain = "", idle = false } = {}) {
+  evaluate({
+    category = "other",
+    app = "",
+    title = "",
+    domain = "",
+    tabId = null,
+    idle = false,
+  } = {}) {
     const now = Date.now();
     if (!this.activeTask) {
       this.lastEvaluatedAt = now;
       this.zone = "inactive";
+      this.targetKey = null;
+      this.targetLabel = null;
+      this.targetType = null;
+      this.targetDomain = null;
+      this.targetTabId = null;
+      this.canCloseTab = false;
       return {
         zone: "inactive",
         shouldNotify: false,
@@ -424,11 +446,15 @@ class FocusGuard {
     const prevZone = this.lastZone;
     const prevPromptKey = this.lastPromptKey;
     const classified = this.classifyZone({ category, app, title, domain }, now);
+    const normalizedTabId = Number.isInteger(tabId) && tabId >= 0 ? tabId : null;
 
     this.zone = classified.zone;
     this.targetKey = classified.targetKey;
     this.targetLabel = classified.targetLabel;
     this.targetType = classified.targetType;
+    this.targetDomain = classified.cleanDomain || null;
+    this.targetTabId = classified.targetType === "browser" ? normalizedTabId : null;
+    this.canCloseTab = classified.targetType === "browser" && this.targetTabId !== null;
     this.zoneReason = classified.zoneReason;
     this.snoozedUntil = classified.snoozedUntil;
 
@@ -533,6 +559,9 @@ class FocusGuard {
       targetKey: this.targetKey,
       targetLabel: this.targetLabel,
       targetType: this.targetType,
+      targetDomain: this.targetDomain,
+      targetTabId: this.targetTabId,
+      canCloseTab: this.canCloseTab,
       zoneReason: this.zoneReason,
       snoozedUntil: this.snoozedUntil,
       activeSnoozes,

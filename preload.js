@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld("liveOS", {
   snoozeFocusTarget: (targetKey, durationMinutes) =>
     ipcRenderer.invoke("snooze-focus-target", targetKey, durationMinutes),
   clearFocusSnooze: (targetKey) => ipcRenderer.invoke("clear-focus-snooze", targetKey),
+  closeDistractionTab: () => ipcRenderer.invoke("close-distraction-tab"),
+  returnToWork: () => ipcRenderer.invoke("return-to-work"),
   onFocusGuardUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("focus-guard-update", handler);
