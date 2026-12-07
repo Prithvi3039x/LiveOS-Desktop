@@ -3,6 +3,7 @@ import type {
   ActivityAnalytics,
   CurrentActivity,
   FocusGuardState,
+  FocusSaveStats,
   KeyStatus,
 } from "../types/liveOS";
 import { formatDuration } from "../utils/formatTime";
@@ -10,6 +11,7 @@ import {
   CategoryPill,
   LogoIcon,
   ModelBadge,
+  ShieldIcon,
 } from "./FigmaPrimitives";
 import { buttonDanger, buttonPrimary, buttonSecondary } from "./ui";
 
@@ -21,6 +23,10 @@ export default function FloatingWidget() {
     useState<CurrentActivity | null>(null);
   const [focusState, setFocusState] = useState<FocusGuardState | null>(null);
   const [analytics, setAnalytics] = useState<ActivityAnalytics | null>(null);
+  const [focusStats, setFocusStats] = useState<FocusSaveStats>({
+    savesToday: 0,
+    savesTotal: 0,
+  });
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -49,11 +55,15 @@ export default function FloatingWidget() {
         window.liveOS.getFocusState(),
         window.liveOS.getActivityAnalytics(1),
         window.liveOS.getKeyStatus(),
-      ]).then(([focus, data, status]) => {
+        typeof window.liveOS.getFocusStats === "function"
+          ? window.liveOS.getFocusStats()
+          : Promise.resolve({ savesToday: 0, savesTotal: 0 }),
+      ]).then(([focus, data, status, stats]) => {
         if (!active) return;
         setFocusState(focus);
         setAnalytics(data);
         setKeyStatus(status);
+        setFocusStats(stats);
       });
     };
 
@@ -71,6 +81,15 @@ export default function FloatingWidget() {
         }
         return state;
       });
+      if (
+        typeof state.savesToday === "number" ||
+        typeof state.savesTotal === "number"
+      ) {
+        setFocusStats({
+          savesToday: state.savesToday ?? 0,
+          savesTotal: state.savesTotal ?? 0,
+        });
+      }
     });
     const unsubStatus = window.liveOS.onKeyStatusUpdate?.((status) => {
       setKeyStatus(status);
@@ -254,6 +273,7 @@ export default function FloatingWidget() {
     totalTracked > 0 && totals
       ? Math.round((totals.productiveSeconds / totalTracked) * 100)
       : 0;
+  const savesToday = focusState?.savesToday ?? focusStats.savesToday;
 
   if (!expanded) {
     return (
@@ -267,7 +287,7 @@ export default function FloatingWidget() {
           onPointerMove={handlePointerMove}
           onPointerUp={() => handlePointerUp(true)}
           onPointerCancel={() => handlePointerUp(false)}
-          title={`LiveOS — ${statusText}${currentActivity?.app ? ` (${currentActivity.app})` : ""}. Click to inspect or drag to move.`}
+          title={`LiveOS — ${statusText}${currentActivity?.app ? ` (${currentActivity.app})` : ""} · ${savesToday} avoided today. Click to inspect or drag to move.`}
           aria-label="LiveOS Floating Status Orb"
           style={{
             borderColor: accentHex,
@@ -530,10 +550,13 @@ export default function FloatingWidget() {
           )}
         </div>
 
-        {/* Footer with Open App shortcut */}
+        {/* Footer with Distractions avoided + Open App shortcut */}
         <footer className="flex items-center justify-between gap-2 pt-0.5 shrink-0">
-          <span className="text-[11px] text-[#6E7681] truncate">
-            {isFocusing ? "Focus Guard · 3-Zone active" : "Always on top · Live status"}
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[#8B949E] truncate">
+            <ShieldIcon className="w-3.5 h-3.5 text-[#3FB950] shrink-0" />
+            <span className="tabular-nums font-medium text-[#3FB950]">
+              {savesToday} avoided today
+            </span>
           </span>
           <button
             type="button"

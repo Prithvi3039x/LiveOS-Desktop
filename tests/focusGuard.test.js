@@ -230,3 +230,77 @@ test("FocusGuard allows platforms explicitly named in active goal without false 
   assert.strictEqual(res.zone, "allowed");
   assert.strictEqual(res.shouldAutoExpandOrb, false);
 });
+
+test("FocusGuard applies custom Always Allow / Strict Distractions rules and tracks self-corrected saves", () => {
+  const guard = new FocusGuard();
+  guard.setCustomRules({
+    allow: [{ id: 1, pattern: "instagram.com", ruleType: "allow" }],
+    block: [
+      { id: 2, pattern: "reddit.com", ruleType: "block" },
+      { id: 3, pattern: "spotify", ruleType: "block" },
+    ],
+  });
+  guard.setSaveStats({ savesToday: 3, savesTotal: 10 });
+  guard.startFocus({ id: 11, title: "Write API Docs", context: "Work" });
+
+  // Custom Always Allow overrides built-in Tier 2 instagram.com
+  guard.lastEvaluatedAt = Date.now() - 3_000;
+  const allowInsta = guard.evaluate({
+    category: "other",
+    app: "Google Chrome",
+    domain: "www.instagram.com",
+    title: "Instagram",
+    idle: false,
+  });
+  assert.strictEqual(allowInsta.zone, "allowed");
+  assert.strictEqual(allowInsta.state.customRules.allow.length, 1);
+  assert.strictEqual(allowInsta.state.savesToday, 3);
+  assert.strictEqual(allowInsta.state.savesTotal, 10);
+
+  // Custom Strict Distractions catches reddit.com (even if previously classified other)
+  guard.lastEvaluatedAt = Date.now() - 3_000;
+  const blockReddit = guard.evaluate({
+    category: "other",
+    app: "Google Chrome",
+    domain: "old.reddit.com",
+    title: "Reddit",
+    tabId: 55,
+    idle: false,
+  });
+  assert.strictEqual(blockReddit.zone, "tier2_social");
+  assert.strictEqual(blockReddit.canCloseTab ?? blockReddit.state.canCloseTab, true);
+
+  // Self-correcting back to VS Code emits a recordedSave
+  guard.lastEvaluatedAt = Date.now() - 4_000;
+  const selfSaved = guard.evaluate({
+    category: "development",
+    app: "Code",
+    title: "README.md",
+    idle: false,
+  });
+  assert.strictEqual(selfSaved.zone, "allowed");
+  assert.ok(selfSaved.recordedSave);
+  assert.strictEqual(selfSaved.recordedSave.targetKey, "domain:old.reddit.com");
+  assert.strictEqual(selfSaved.recordedSave.actionType, "self_corrected");
+
+  // Custom Strict Distractions also catches desktop apps like Spotify, and explicit resolve prevents double-count
+  guard.lastEvaluatedAt = Date.now() - 4_000;
+  const blockSpotify = guard.evaluate({
+    category: "other",
+    app: "Spotify",
+    title: "Spotify Free",
+    idle: false,
+  });
+  assert.strictEqual(blockSpotify.zone, "tier2_social");
+  assert.strictEqual(blockSpotify.state.targetType, "desktop");
+
+  guard.resolveActiveDistraction();
+  guard.lastEvaluatedAt = Date.now() - 4_000;
+  const afterExplicitResolve = guard.evaluate({
+    category: "development",
+    app: "Code",
+    title: "README.md",
+    idle: false,
+  });
+  assert.strictEqual(afterExplicitResolve.recordedSave, null);
+});

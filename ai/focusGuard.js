@@ -150,6 +150,39 @@ function buildTargetDescriptor({ app = "", title = "", domain = "" }) {
   };
 }
 
+function matchCustomRule(descriptor, rules = [], { allowTitleMatch = false } = {}) {
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+  const appKey = normalizeAppKey(descriptor.appName);
+  const domainLabels = descriptor.cleanDomain ? descriptor.cleanDomain.split(".") : [];
+
+  for (const rule of rules) {
+    const pattern = String(rule?.pattern || "")
+      .trim()
+      .toLowerCase();
+    if (!pattern) continue;
+
+    if (descriptor.cleanDomain) {
+      if (descriptor.cleanDomain === pattern || descriptor.cleanDomain.endsWith(`.${pattern}`)) {
+        return rule;
+      }
+      if (!pattern.includes(".") && domainLabels.includes(pattern)) {
+        return rule;
+      }
+    }
+
+    if (!descriptor.isBrowser) {
+      if (
+        appKey === pattern ||
+        appKey.includes(pattern) ||
+        (allowTitleMatch && descriptor.titleLower.includes(pattern))
+      ) {
+        return rule;
+      }
+    }
+  }
+  return null;
+}
+
 class FocusGuard {
   constructor() {
     this.activeTask = null;
@@ -174,6 +207,14 @@ class FocusGuard {
     this.snoozes = new Map();
     this.lastPromptKey = null;
     this.lastZone = "inactive";
+
+    // Custom Focus Guard lists & distraction-avoided counters
+    this.customAllowRules = [];
+    this.customBlockRules = [];
+    this.savesToday = 0;
+    this.savesTotal = 0;
+    this.activeDistraction = null;
+    this.lastSelfSaveAtByTarget = new Map();
   }
 
   startFocus(task, thresholdSeconds = DEFAULT_THRESHOLD_SECONDS, options = {}) {
@@ -213,6 +254,8 @@ class FocusGuard {
     this.snoozes.clear();
     this.lastPromptKey = null;
     this.lastZone = "allowed";
+    this.activeDistraction = null;
+    this.lastSelfSaveAtByTarget.clear();
 
     return this.getState();
   }
@@ -237,8 +280,29 @@ class FocusGuard {
     this.snoozes.clear();
     this.lastPromptKey = null;
     this.lastZone = "inactive";
+    this.activeDistraction = null;
+    this.lastSelfSaveAtByTarget.clear();
 
     return this.getState();
+  }
+
+  setCustomRules(rules = {}) {
+    this.customAllowRules = Array.isArray(rules?.allow) ? rules.allow : [];
+    this.customBlockRules = Array.isArray(rules?.block) ? rules.block : [];
+    return this.getState();
+  }
+
+  setSaveStats(stats = {}) {
+    this.savesToday = Math.max(0, Number(stats?.savesToday || 0));
+    this.savesTotal = Math.max(0, Number(stats?.savesTotal || 0));
+    return this.getState();
+  }
+
+  resolveActiveDistraction(now = Date.now()) {
+    if (this.activeDistraction?.targetKey) {
+      this.lastSelfSaveAtByTarget.set(this.activeDistraction.targetKey, now);
+    }
+    this.activeDistraction = null;
   }
 
   pruneExpiredSnoozes(now = Date.now()) {
@@ -306,6 +370,16 @@ class FocusGuard {
     const descriptor = buildTargetDescriptor({ app, title, domain });
     const goalText = buildGoalText(this.activeTask, this.activePlanBlock);
 
+    const matchedAllowRule = matchCustomRule(descriptor, this.customAllowRules);
+    if (matchedAllowRule) {
+      return {
+        zone: "allowed",
+        ...descriptor,
+        snoozedUntil: null,
+        zoneReason: `Always Allow rule (${matchedAllowRule.pattern})`,
+      };
+    }
+
     if (isDeveloperSubdomainException(descriptor.cleanDomain, descriptor.titleLower)) {
       return {
         zone: "allowed",
@@ -341,6 +415,18 @@ class FocusGuard {
         zoneReason: activeSnooze.expiresAt
           ? "Communication snoozed temporarily"
           : "Allowed for this focus session",
+      };
+    }
+
+    const matchedBlockRule = matchCustomRule(descriptor, this.customBlockRules, {
+      allowTitleMatch: !WORK_SAFE_CATEGORIES.has(normalizedCat),
+    });
+    if (matchedBlockRule) {
+      return {
+        zone: "tier2_social",
+        ...descriptor,
+        snoozedUntil: null,
+        zoneReason: `Strict Distractions rule (${matchedBlockRule.pattern})`,
       };
     }
 
@@ -422,6 +508,7 @@ class FocusGuard {
         shouldAutoExpandOrb: false,
         shouldAutoCollapseOrb: false,
         onTaskDeltaSeconds: 0,
+        recordedSave: null,
         state: this.getState(now),
       };
     }
@@ -434,6 +521,7 @@ class FocusGuard {
         shouldAutoExpandOrb: false,
         shouldAutoCollapseOrb: false,
         onTaskDeltaSeconds: 0,
+        recordedSave: null,
         state: this.getState(now),
       };
     }
@@ -466,6 +554,11 @@ class FocusGuard {
       this.driftSeconds += deltaSeconds;
       this.isDrifting = this.driftSeconds >= this.thresholdSeconds;
       this.lastReason = `${classified.targetLabel}: ${String(title || classified.zoneReason).slice(0, 60)}`;
+      this.activeDistraction = {
+        targetKey: classified.targetKey,
+        targetLabel: classified.targetLabel,
+        zone: "tier2_social",
+      };
 
       const promptKey = `tier2:${classified.targetKey}`;
       const shouldAutoExpandOrb = prevPromptKey !== promptKey;
@@ -480,6 +573,7 @@ class FocusGuard {
           shouldAutoExpandOrb,
           shouldAutoCollapseOrb: false,
           onTaskDeltaSeconds: 0,
+          recordedSave: null,
           notificationTitle: `Focus Guard: "${this.activeTask.title}"${stepContext}`,
           notificationBody: `Close ${classified.targetLabel} and jump back into your goal.`,
           state: this.getState(now),
@@ -492,6 +586,7 @@ class FocusGuard {
         shouldAutoExpandOrb,
         shouldAutoCollapseOrb: false,
         onTaskDeltaSeconds: 0,
+        recordedSave: null,
         state: this.getState(now),
       };
     }
@@ -500,6 +595,7 @@ class FocusGuard {
       this.driftSeconds = 0;
       this.isDrifting = false;
       this.lastReason = `${classified.targetLabel}: ${classified.zoneReason}`;
+      this.activeDistraction = null;
 
       const promptKey = `tier1:${classified.targetKey}`;
       const shouldAutoExpandOrb = prevPromptKey !== promptKey;
@@ -512,6 +608,7 @@ class FocusGuard {
         shouldAutoExpandOrb,
         shouldAutoCollapseOrb: false,
         onTaskDeltaSeconds: 0,
+        recordedSave: null,
         state: this.getState(now),
       };
     }
@@ -523,6 +620,21 @@ class FocusGuard {
     this.lastPromptKey = null;
     this.lastZone = classified.zone;
 
+    let recordedSave = null;
+    if (classified.zone === "allowed" && this.activeDistraction?.zone === "tier2_social") {
+      const prior = this.activeDistraction;
+      const lastSavedAt = this.lastSelfSaveAtByTarget.get(prior.targetKey) || 0;
+      if (now - lastSavedAt >= 15_000) {
+        this.lastSelfSaveAtByTarget.set(prior.targetKey, now);
+        recordedSave = {
+          targetKey: prior.targetKey,
+          targetLabel: prior.targetLabel,
+          actionType: "self_corrected",
+        };
+      }
+    }
+    this.activeDistraction = null;
+
     const wasAlerting = prevZone === "tier1_warning" || prevZone === "tier2_social";
     const onTaskDeltaSeconds =
       classified.zone === "allowed" && this.activePlanBlock ? deltaSeconds : 0;
@@ -533,6 +645,7 @@ class FocusGuard {
       shouldAutoExpandOrb: false,
       shouldAutoCollapseOrb: wasAlerting,
       onTaskDeltaSeconds,
+      recordedSave,
       state: this.getState(now),
     };
   }
@@ -565,6 +678,12 @@ class FocusGuard {
       zoneReason: this.zoneReason,
       snoozedUntil: this.snoozedUntil,
       activeSnoozes,
+      customRules: {
+        allow: this.customAllowRules,
+        block: this.customBlockRules,
+      },
+      savesToday: this.savesToday,
+      savesTotal: this.savesTotal,
     };
   }
 }

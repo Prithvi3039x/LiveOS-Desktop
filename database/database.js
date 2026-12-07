@@ -197,6 +197,24 @@ function runMigrations(db) {
       FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL,
       FOREIGN KEY (step_id) REFERENCES task_steps(id) ON DELETE SET NULL
     );
+
+    CREATE TABLE IF NOT EXISTS focus_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pattern TEXT NOT NULL UNIQUE,
+      rule_type TEXT NOT NULL CHECK(rule_type IN ('allow', 'block')),
+      label TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS focus_saves (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER,
+      target_key TEXT NOT NULL,
+      target_label TEXT,
+      action_type TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+    );
   `);
 
   // Safe migrations for any pre-existing sessions tables
@@ -217,6 +235,7 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_plans_date ON plans(plan_date);
     CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status);
     CREATE INDEX IF NOT EXISTS idx_plan_blocks_plan_id ON plan_blocks(plan_id);
+    CREATE INDEX IF NOT EXISTS idx_focus_saves_created_at ON focus_saves(created_at);
   `);
 }
 

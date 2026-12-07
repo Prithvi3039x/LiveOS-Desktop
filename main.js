@@ -18,6 +18,7 @@ const workBlockRepository = require("./database/workBlockRepository");
 const proposalRepository = require("./database/proposalRepository");
 const privacyLedgerRepository = require("./database/privacyLedgerRepository");
 const activityCategoryRepository = require("./database/activityCategoryRepository");
+const focusRepository = require("./database/focusRepository");
 const { classifyWithCaching } = require("./ai/categoryService");
 const { enqueueSession, rebuildWorkBlocksAndPropose } = require("./ai/taskMatcher");
 const { isSensitiveActivity } = require("./ai/redactor");
@@ -326,6 +327,16 @@ function assertTrustedIpcSender(event) {
   throw new Error("Untrusted IPC sender.");
 }
 
+function recordAndSyncFocusSave({ taskId = null, targetKey, targetLabel = null, actionType }) {
+  if (!targetKey) return;
+  try {
+    focusRepository.recordFocusSave({ taskId, targetKey, targetLabel, actionType });
+    focusGuard.setSaveStats(focusRepository.getFocusSaveStats());
+  } catch (err) {
+    console.warn("Failed to record Focus Guard save:", err.message);
+  }
+}
+
 function applyFocusGuardEvaluation({
   category,
   app: appName,
@@ -363,6 +374,12 @@ function applyFocusGuardEvaluation({
       console.warn("Failed to accumulate guided block focus time:", err.message);
     }
   }
+  if (evaluation.recordedSave) {
+    recordAndSyncFocusSave({
+      taskId: evaluation.state.activeTask?.id ?? null,
+      ...evaluation.recordedSave,
+    });
+  }
 
   const settings = keyStore.loadSettings();
   const widgetAllowed =
@@ -398,7 +415,7 @@ function applyFocusGuardEvaluation({
     widgetAutoExpandedByGuard = false;
   }
 
-  emitToRenderer("focus-guard-update", evaluation.state);
+  emitToRenderer("focus-guard-update", focusGuard.getState());
 
   const notificationsAllowed = settings.permissions?.focusNotifications !== false;
   if (evaluation.shouldNotify && notificationsAllowed && Notification.isSupported()) {
@@ -776,6 +793,24 @@ function syncTrackingStateFromSettings() {
   emitToRenderer("key-status-updated", getExtendedKeyStatus());
 }
 
+function reevaluateCurrentSessionFocus() {
+  if (currentSession && !isIdle) {
+    applyFocusGuardEvaluation({
+      category: currentSession.category,
+      app: currentSession.app,
+      domain: currentSession.domain,
+      title: currentSession.title,
+      tabId: currentSession.tabId ?? null,
+      windowId: currentSession.windowId ?? null,
+      idle: false,
+    });
+    return focusGuard.getState();
+  }
+  const state = focusGuard.getState();
+  emitToRenderer("focus-guard-update", state);
+  return state;
+}
+
 function getExtendedKeyStatus() {
   return {
     ...keyStore.getKeyStatus(),
@@ -912,23 +947,25 @@ function registerIpcHandlers() {
   });
   ipcMain.handle("clear-focus-snooze", (event, targetKey) => {
     assertTrustedIpcSender(event);
-    let state = focusGuard.clearSnooze(targetKey);
-    if (currentSession && !isIdle) {
-      applyFocusGuardEvaluation({
-        category: currentSession.category,
-        app: currentSession.app,
-        domain: currentSession.domain,
-        title: currentSession.title,
-        tabId: currentSession.tabId ?? null,
-        windowId: currentSession.windowId ?? null,
-        idle: false,
-      });
-      state = focusGuard.getState();
-    } else {
-      emitToRenderer("focus-guard-update", state);
-    }
-    return state;
+    focusGuard.clearSnooze(targetKey);
+    return reevaluateCurrentSessionFocus();
   });
+  ipcMain.handle("get-focus-rules", () => focusRepository.getFocusRules());
+  ipcMain.handle("add-focus-rule", (event, payload = {}) => {
+    assertTrustedIpcSender(event);
+    const rules = focusRepository.upsertFocusRule(payload);
+    focusGuard.setCustomRules(rules);
+    const state = reevaluateCurrentSessionFocus();
+    return { rules, state };
+  });
+  ipcMain.handle("delete-focus-rule", (event, ruleId) => {
+    assertTrustedIpcSender(event);
+    const rules = focusRepository.deleteFocusRule(ruleId);
+    focusGuard.setCustomRules(rules);
+    const state = reevaluateCurrentSessionFocus();
+    return { rules, state };
+  });
+  ipcMain.handle("get-focus-stats", () => focusRepository.getFocusSaveStats());
   ipcMain.handle("close-distraction-tab", async (event) => {
     assertTrustedIpcSender(event);
     const state = focusGuard.getState();
@@ -948,10 +985,20 @@ function registerIpcHandlers() {
       expectedDomain: state.targetDomain || "",
     });
     if (result.ok) {
+      focusGuard.resolveActiveDistraction();
+      if (state.zone === "tier2_social" || state.zone === "tier1_warning") {
+        recordAndSyncFocusSave({
+          taskId: state.activeTask?.id ?? null,
+          targetKey: state.targetKey,
+          targetLabel: state.targetLabel,
+          actionType: "close_tab",
+        });
+      }
       if (widgetAutoExpandedByGuard && widgetExpanded) {
         setWidgetExpandedState(false);
         widgetAutoExpandedByGuard = false;
       }
+      emitToRenderer("focus-guard-update", focusGuard.getState());
       setTimeout(() => {
         if (trackingTimer && !isPolling) {
           pollOnce();
@@ -962,11 +1009,26 @@ function registerIpcHandlers() {
   });
   ipcMain.handle("return-to-work", async (event) => {
     assertTrustedIpcSender(event);
+    const beforeState = focusGuard.getState();
     const switchResult = await switchBackToWorkWindow({
       distractHwnd: lastDistractingWindowId,
       workHwnd: lastWorkWindowId,
     });
     lastDistractingWindowId = null;
+
+    if (
+      beforeState.activeTask &&
+      (beforeState.zone === "tier2_social" || beforeState.zone === "tier1_warning")
+    ) {
+      focusGuard.resolveActiveDistraction();
+      recordAndSyncFocusSave({
+        taskId: beforeState.activeTask?.id ?? null,
+        targetKey: beforeState.targetKey,
+        targetLabel: beforeState.targetLabel,
+        actionType: "return_to_work",
+      });
+      emitToRenderer("focus-guard-update", focusGuard.getState());
+    }
 
     let focusedTarget = switchResult.focusedWorkWindow ? "previous-work-window" : "liveos-app";
     if (!switchResult.focusedWorkWindow) {
@@ -1277,6 +1339,8 @@ function registerIpcHandlers() {
 
 app.whenReady().then(async () => {
   initDatabase();
+  focusGuard.setCustomRules(focusRepository.getFocusRules());
+  focusGuard.setSaveStats(focusRepository.getFocusSaveStats());
   geminiGateway.setLedgerLogger(privacyLedgerRepository.logPrivacyEvent);
   registerIpcHandlers();
 

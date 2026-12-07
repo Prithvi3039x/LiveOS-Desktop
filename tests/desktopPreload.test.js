@@ -65,6 +65,10 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
     "stopFocus",
     "snoozeFocusTarget",
     "clearFocusSnooze",
+    "getFocusRules",
+    "addFocusRule",
+    "deleteFocusRule",
+    "getFocusStats",
     "closeDistractionTab",
     "returnToWork",
     "getTasks",
@@ -118,6 +122,18 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
   assert.deepStrictEqual(invoked[4], {
     channel: "return-to-work",
     args: [],
+  });
+
+  exposedApi.addFocusRule({ pattern: "reddit.com", ruleType: "block" });
+  assert.deepStrictEqual(invoked[5], {
+    channel: "add-focus-rule",
+    args: [{ pattern: "reddit.com", ruleType: "block" }],
+  });
+
+  exposedApi.deleteFocusRule(3);
+  assert.deepStrictEqual(invoked[6], {
+    channel: "delete-focus-rule",
+    args: [3],
   });
 
   exposedApi.moveWidget(120, 240);

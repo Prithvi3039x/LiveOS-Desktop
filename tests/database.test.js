@@ -27,6 +27,8 @@ test("initDatabase creates schema tables, indexes, and is idempotent", () => {
       "constraints",
       "corrections",
       "energy_preferences",
+      "focus_rules",
+      "focus_saves",
       "plan_blocks",
       "plans",
       "sessions",
@@ -45,6 +47,7 @@ test("initDatabase creates schema tables, indexes, and is idempotent", () => {
       .map((r) => r.name);
     assert.ok(indexes.includes("idx_sessions_start_time"));
     assert.ok(indexes.includes("idx_plan_blocks_plan_id"));
+    assert.ok(indexes.includes("idx_focus_saves_created_at"));
 
     // Calling initDatabase again returns existing connection cleanly
     assert.strictEqual(initDatabase(dbPath), db);

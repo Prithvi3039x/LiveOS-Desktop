@@ -8,15 +8,24 @@ test("renderer respects Electron sandbox isolation and Figma section navigation 
   const appSrc = fs.readFileSync(path.join(srcDir, "App.tsx"), "utf8");
   const sidebarSrc = fs.readFileSync(path.join(srcDir, "components", "Sidebar.tsx"), "utf8");
   const widgetSrc = fs.readFileSync(path.join(srcDir, "components", "FloatingWidget.tsx"), "utf8");
+  const activitySrc = fs.readFileSync(path.join(srcDir, "components", "ActivityPanel.tsx"), "utf8");
+  const focusRulesSrc = fs.readFileSync(
+    path.join(srcDir, "components", "FocusRulesCard.tsx"),
+    "utf8"
+  );
   const onboardingSrc = fs.readFileSync(
     path.join(srcDir, "components", "OnboardingFlow.tsx"),
     "utf8"
   );
 
-  // Confirm widget hash route and onboarding gate
+  // Confirm widget hash route, onboarding gate, and Focus Guard metrics/lists
   assert.ok(appSrc.includes('window.location.hash === "#widget"'));
   assert.ok(appSrc.includes("OnboardingFlow"));
   assert.ok(widgetSrc.includes("LiveOS Floating Status Orb"));
+  assert.ok(widgetSrc.includes("avoided today"));
+  assert.ok(activitySrc.includes("Distractions Avoided"));
+  assert.ok(focusRulesSrc.includes("Always Allow during Focus"));
+  assert.ok(focusRulesSrc.includes("Strict Distractions"));
   assert.ok(onboardingSrc.includes("floatingWidget"));
 
   // Confirm all 8 navigation sections exist in both Sidebar and App.tsx

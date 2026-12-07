@@ -4,6 +4,7 @@ import type { Task, TaskInput } from "../types/planning";
 import { CONTEXTS, DIFFICULTIES, PRIORITIES } from "../types/planning";
 import { formatDuration } from "../utils/formatTime";
 import { ProgressBar } from "./FigmaPrimitives";
+import FocusRulesCard from "./FocusRulesCard";
 import {
   buttonDanger,
   buttonPrimary,
@@ -525,6 +526,12 @@ export default function GoalsSection() {
           );
         })}
       </div>
+
+      <FocusRulesCard
+        onUpdated={(_, nextState) => {
+          setFocusState(nextState);
+        }}
+      />
     </div>
   );
 }

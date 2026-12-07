@@ -47,6 +47,24 @@ export type FocusSnoozeEntry = {
   expiresAt: number | null;
 };
 
+export type FocusRule = {
+  id: number;
+  pattern: string;
+  ruleType: "allow" | "block";
+  label: string;
+  createdAt?: string;
+};
+
+export type FocusRulesSet = {
+  allow: FocusRule[];
+  block: FocusRule[];
+};
+
+export type FocusSaveStats = {
+  savesToday: number;
+  savesTotal: number;
+};
+
 export type FocusGuardState = {
   activeTask: {
     id: number;
@@ -72,6 +90,9 @@ export type FocusGuardState = {
   zoneReason?: string | null;
   snoozedUntil?: number | null;
   activeSnoozes?: FocusSnoozeEntry[];
+  customRules?: FocusRulesSet;
+  savesToday?: number;
+  savesTotal?: number;
 };
 
 export type BrowserActionResult = {
@@ -326,6 +347,16 @@ type LiveOSApi = {
     durationMinutes?: number | null
   ) => Promise<FocusGuardState>;
   clearFocusSnooze?: (targetKey: string) => Promise<FocusGuardState>;
+  getFocusRules?: () => Promise<FocusRulesSet>;
+  addFocusRule?: (payload: {
+    pattern: string;
+    ruleType: "allow" | "block";
+    label?: string | null;
+  }) => Promise<{ rules: FocusRulesSet; state: FocusGuardState }>;
+  deleteFocusRule?: (
+    ruleId: number
+  ) => Promise<{ rules: FocusRulesSet; state: FocusGuardState }>;
+  getFocusStats?: () => Promise<FocusSaveStats>;
   closeDistractionTab?: () => Promise<BrowserActionResult>;
   returnToWork?: () => Promise<ReturnToWorkResult>;
   onFocusGuardUpdate: (callback: (data: FocusGuardState) => void) => () => void;

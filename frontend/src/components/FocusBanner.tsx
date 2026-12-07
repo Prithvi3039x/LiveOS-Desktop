@@ -86,6 +86,31 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
     }
   }
 
+  async function handleAlwaysAllowTarget() {
+    if (!focusState?.targetKey || actionBusy) return;
+    const rawPattern =
+      focusState.targetDomain ||
+      focusState.targetKey.replace(/^(domain|app):/, "").replace(/#.*$/, "");
+    if (!rawPattern) return;
+
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const res = await window.liveOS.addFocusRule?.({
+        pattern: rawPattern,
+        ruleType: "allow",
+        label: focusState.targetLabel || rawPattern,
+      });
+      if (res?.state) setFocusState(res.state);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not add Always Allow rule."
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   const zone = focusState.zone;
   const isSocial = zone === "tier2_social" || (!zone && focusState.isDrifting);
   const isCommWarning = zone === "tier1_warning";
@@ -131,6 +156,9 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
             {focusState.activePlanBlock?.stepTitle
               ? ` · ${focusState.activePlanBlock.stepTitle}`
               : ""}
+          </span>
+          <span className="inline-flex items-center rounded-full border border-[#3FB950]/35 bg-[#1C4529]/55 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[#3FB950]">
+            {focusState.savesToday ?? 0} avoided today
           </span>
         </div>
 
@@ -210,6 +238,14 @@ export default function FocusBanner({ trackingEnabled = true }: Props) {
               className={`${buttonSecondary} text-xs py-1`}
             >
               Allow Session
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={handleAlwaysAllowTarget}
+              className={`${buttonSecondary} text-xs py-1 disabled:opacity-60`}
+            >
+              Always Allow
             </button>
           </>
         )}

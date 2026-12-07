@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld("liveOS", {
   snoozeFocusTarget: (targetKey, durationMinutes) =>
     ipcRenderer.invoke("snooze-focus-target", targetKey, durationMinutes),
   clearFocusSnooze: (targetKey) => ipcRenderer.invoke("clear-focus-snooze", targetKey),
+  getFocusRules: () => ipcRenderer.invoke("get-focus-rules"),
+  addFocusRule: (payload) => ipcRenderer.invoke("add-focus-rule", payload),
+  deleteFocusRule: (ruleId) => ipcRenderer.invoke("delete-focus-rule", ruleId),
+  getFocusStats: () => ipcRenderer.invoke("get-focus-stats"),
   closeDistractionTab: () => ipcRenderer.invoke("close-distraction-tab"),
   returnToWork: () => ipcRenderer.invoke("return-to-work"),
   onFocusGuardUpdate: (callback) => {

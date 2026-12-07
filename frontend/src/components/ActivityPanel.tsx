@@ -3,6 +3,7 @@ import type {
   ActivityAnalytics,
   CurrentActivity,
   FocusGuardState,
+  FocusSaveStats,
   PersistedPlan,
   Session,
   TaskProposal,
@@ -17,8 +18,10 @@ import {
   ModelBadge,
   PlannerRouteIcon,
   ProgressBar,
+  ShieldIcon,
   SparkleIcon,
 } from "./FigmaPrimitives";
+import FocusRulesCard from "./FocusRulesCard";
 import type { Section } from "./Sidebar";
 import {
   buttonDanger,
@@ -45,18 +48,29 @@ type Props = {
 };
 
 async function fetchActivityBundle() {
-  const [blocks, analytics, proposals, focusState, tasks, trackedByTask, activePlan] =
-    await Promise.all([
-      window.liveOS.getWorkBlocks(),
-      window.liveOS.getActivityAnalytics(1),
-      window.liveOS.getProposals("pending"),
-      window.liveOS.getFocusState(),
-      window.liveOS.getTasks(),
-      window.liveOS.getTaskTrackedSeconds(),
-      typeof window.liveOS.getActivePlan === "function"
-        ? window.liveOS.getActivePlan()
-        : Promise.resolve(null),
-    ]);
+  const [
+    blocks,
+    analytics,
+    proposals,
+    focusState,
+    focusStats,
+    tasks,
+    trackedByTask,
+    activePlan,
+  ] = await Promise.all([
+    window.liveOS.getWorkBlocks(),
+    window.liveOS.getActivityAnalytics(1),
+    window.liveOS.getProposals("pending"),
+    window.liveOS.getFocusState(),
+    typeof window.liveOS.getFocusStats === "function"
+      ? window.liveOS.getFocusStats()
+      : Promise.resolve({ savesToday: 0, savesTotal: 0 }),
+    window.liveOS.getTasks(),
+    window.liveOS.getTaskTrackedSeconds(),
+    typeof window.liveOS.getActivePlan === "function"
+      ? window.liveOS.getActivePlan()
+      : Promise.resolve(null),
+  ]);
 
   // Keep Usage Summary scoped to today's sessions so totals match KPIs & timeline
   const grouped: Record<string, number> = {};
@@ -74,6 +88,7 @@ async function fetchActivityBundle() {
     analytics,
     proposals,
     focusState,
+    focusStats,
     tasks,
     trackedByTask,
     activePlan,
@@ -131,6 +146,10 @@ export default function ActivityPanel({
   const [analytics, setAnalytics] = useState<ActivityAnalytics | null>(null);
   const [proposals, setProposals] = useState<TaskProposal[]>([]);
   const [focusState, setFocusState] = useState<FocusGuardState | null>(null);
+  const [focusStats, setFocusStats] = useState<FocusSaveStats>({
+    savesToday: 0,
+    savesTotal: 0,
+  });
   const [tasks, setTasks] = useState<Task[]>([]);
   const [trackedByTask, setTrackedByTask] = useState<Record<number, number>>(
     {}
@@ -143,9 +162,11 @@ export default function ActivityPanel({
   const [rebuilding, setRebuilding] = useState(false);
 
   const [focusModalOpen, setFocusModalOpen] = useState(false);
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [focusTaskId, setFocusTaskId] = useState<number | "">("");
   const [focusThreshold, setFocusThreshold] = useState<number>(90);
   const focusDialogRef = useRef<HTMLDialogElement | null>(null);
+  const rulesDialogRef = useRef<HTMLDialogElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const scrolledInitialRef = useRef(false);
   const dragPanRef = useRef({
@@ -162,6 +183,7 @@ export default function ActivityPanel({
     setAnalytics(data.analytics);
     setProposals(data.proposals);
     setFocusState(data.focusState);
+    setFocusStats(data.focusStats);
     setTasks(data.tasks);
     setTrackedByTask(data.trackedByTask);
     setActivePlan(data.activePlan);
@@ -180,6 +202,7 @@ export default function ActivityPanel({
         setAnalytics(data.analytics);
         setProposals(data.proposals);
         setFocusState(data.focusState);
+        setFocusStats(data.focusStats);
         setTasks(data.tasks);
         setTrackedByTask(data.trackedByTask);
         setActivePlan(data.activePlan);
@@ -193,9 +216,18 @@ export default function ActivityPanel({
     const unsubActivity = window.liveOS.onCurrentActivity((data) =>
       setCurrentActivity(data)
     );
-    const unsubFocus = window.liveOS.onFocusGuardUpdate((state) =>
-      setFocusState(state)
-    );
+    const unsubFocus = window.liveOS.onFocusGuardUpdate((state) => {
+      setFocusState(state);
+      if (
+        typeof state.savesToday === "number" ||
+        typeof state.savesTotal === "number"
+      ) {
+        setFocusStats({
+          savesToday: state.savesToday ?? 0,
+          savesTotal: state.savesTotal ?? 0,
+        });
+      }
+    });
     const unsubPlan = window.liveOS.onActivePlanUpdate?.((plan) => {
       if (active) setActivePlan(plan);
     });
@@ -219,6 +251,17 @@ export default function ActivityPanel({
       dialog.close();
     }
   }, [focusModalOpen]);
+
+  useEffect(() => {
+    const dialog = rulesDialogRef.current;
+    if (!dialog) return;
+    if (rulesModalOpen) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.returnValue = "";
+      dialog.close();
+    }
+  }, [rulesModalOpen]);
 
   async function handleRebuildBlocks() {
     setRebuilding(true);
@@ -366,6 +409,16 @@ export default function ActivityPanel({
         )
       : 0;
 
+  const savesToday = focusState?.savesToday ?? focusStats.savesToday;
+  const savesTotal = focusState?.savesTotal ?? focusStats.savesTotal;
+  const distractionAttempts = savesToday + (totals?.interruptionCount ?? 0);
+  const saveRatio =
+    distractionAttempts > 0
+      ? Math.round((savesToday / distractionAttempts) * 100)
+      : savesToday > 0
+        ? 100
+        : 0;
+
   const maxUsageSeconds = Math.max(1, usage[0]?.totalTime ?? 1);
 
   return (
@@ -426,6 +479,15 @@ export default function ActivityPanel({
               <span>Focus mode</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setRulesModalOpen(true)}
+            className={buttonSecondary}
+          >
+            <ShieldIcon className="w-4 h-4 text-[#3FB950]" />
+            <span>Focus lists</span>
+          </button>
 
           <button
             type="button"
@@ -559,10 +621,10 @@ export default function ActivityPanel({
         );
       })()}
 
-      {/* 4 Compact Category StatTiles matching Figma Dashboard */}
+      {/* 5 Compact Category StatTiles matching Figma Dashboard */}
       <section
         aria-label="Daily productivity metrics"
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5"
       >
         <div className={`${cardClass} px-4 py-3.5 space-y-2`}>
           <div className="flex items-center justify-between gap-2">
@@ -643,6 +705,27 @@ export default function ActivityPanel({
             max={100}
             value={distractionRatio}
             label="Off-task share"
+          />
+        </div>
+
+        <div className={`${cardClass} px-4 py-3.5 space-y-2`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-xs font-medium text-[#8B949E]">
+              <span className="w-2 h-2 rounded-full bg-[#3FB950]" />
+              <span>Distractions Avoided</span>
+            </span>
+            <span className="text-[11px] text-[#3FB950] tabular-nums">
+              {savesTotal} total
+            </span>
+          </div>
+          <p className="text-2xl font-bold tabular-nums text-[#E6EDF3]">
+            {savesToday}
+          </p>
+          <ProgressBar
+            color="#3FB950"
+            max={100}
+            value={saveRatio}
+            label="Distractions avoided rate"
           />
         </div>
       </section>
@@ -1219,6 +1302,41 @@ export default function ActivityPanel({
             </div>
           </form>
         )}
+      </dialog>
+      {/* Focus Guard Custom Lists Dialog */}
+      <dialog
+        ref={rulesDialogRef}
+        closedby="any"
+        aria-labelledby="focus-rules-dialog-title"
+        onClose={() => setRulesModalOpen(false)}
+        className="liveos-dialog w-[min(720px,calc(100vw-2rem))] p-6"
+      >
+        <div className="flex items-start justify-between gap-3 mb-4">
+          <div>
+            <p className={eyebrowClass}>FOCUS GUARD RULES</p>
+            <h1
+              id="focus-rules-dialog-title"
+              className="text-lg font-bold text-[#E6EDF3] mt-1"
+            >
+              Always Allow & Strict Distractions
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRulesModalOpen(false)}
+            aria-label="Close focus rules dialog"
+            className="rounded-lg border border-[#30363D] px-2 py-1 text-xs text-[#8B949E] hover:text-[#E6EDF3]"
+          >
+            ×
+          </button>
+        </div>
+
+        <FocusRulesCard
+          compact
+          onUpdated={(_, nextState) => {
+            setFocusState(nextState);
+          }}
+        />
       </dialog>
     </div>
   );
