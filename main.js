@@ -1,7 +1,17 @@
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { app, BrowserWindow, ipcMain, Notification, powerMonitor, screen } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  powerMonitor,
+  screen,
+  Tray,
+} = require("electron");
 
 const {
   startBrowserBridge,
@@ -10,6 +20,7 @@ const {
   closeBrowserBridge,
 } = require("./browser/browserBridge");
 const { switchBackToWorkWindow } = require("./browser/desktopWindowHelper");
+const { buildTrayPresentation } = require("./browser/trayMenuBuilder");
 const { initDatabase, closeDatabase } = require("./database/database");
 const sessionRepository = require("./database/sessionRepository");
 const planningRepository = require("./database/planningRepository");
@@ -39,6 +50,10 @@ const WIDGET_EXPANDED_HEIGHT = 348;
 
 let win = null;
 let widgetWin = null;
+let tray = null;
+let lastTraySignature = "";
+let isQuitting = false;
+let trayNoticeShown = false;
 let widgetOrbBounds = null;
 let widgetExpanded = false;
 let widgetAutoExpandedByGuard = false;
@@ -53,6 +68,17 @@ let lastDistractingWindowId = null;
 
 if (process.platform === "win32") {
   app.setAppUserModelId("com.liveos.desktop");
+}
+
+const gotSingleInstanceLock =
+  typeof app.requestSingleInstanceLock === "function" ? app.requestSingleInstanceLock() : true;
+
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else if (typeof app.on === "function") {
+  app.on("second-instance", () => {
+    showMainWindow().catch((err) => console.warn("Failed to restore main window:", err.message));
+  });
 }
 
 async function getActiveWindowInfo() {
@@ -185,9 +211,11 @@ async function createWidgetWindow() {
     widgetWin = null;
     widgetExpanded = false;
     widgetAutoExpandedByGuard = false;
+    refreshTrayMenu();
   });
 
   await loadFrontend(widgetWin, "widget");
+  refreshTrayMenu();
 
   if (widgetWin && !widgetWin.isDestroyed()) {
     if (lastEmittedActivity) {
@@ -211,6 +239,157 @@ function closeWidgetWindow() {
   widgetWin = null;
   widgetExpanded = false;
   widgetAutoExpandedByGuard = false;
+  refreshTrayMenu();
+}
+
+function getAppIconPath(filename = "icon.png") {
+  return path.join(__dirname, "build", filename);
+}
+
+function loadNativeAsset(filename) {
+  const iconPath = getAppIconPath(filename);
+  if (!fs.existsSync(iconPath)) {
+    return nativeImage.createEmpty();
+  }
+  return nativeImage.createFromPath(iconPath);
+}
+
+async function showMainWindow() {
+  if (!win || win.isDestroyed()) {
+    await createWindow();
+  } else if (win.isMinimized()) {
+    win.restore();
+  }
+  win.show();
+  win.focus();
+  refreshTrayMenu();
+}
+
+function toggleMainWindowVisibility() {
+  if (win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) {
+    win.hide();
+    refreshTrayMenu();
+    return;
+  }
+  showMainWindow().catch((err) => console.warn("Failed to open main window:", err.message));
+}
+
+function startFocusSessionForTask(taskId, thresholdSeconds, options) {
+  const task = planningRepository.getTask(Number(taskId));
+  if (!task) throw new Error("Task not found.");
+  let resolvedOptions = options && typeof options === "object" ? { ...options } : undefined;
+  if (resolvedOptions?.planBlockId) {
+    const updatedPlan = planRepository.updatePlanBlock(Number(resolvedOptions.planBlockId), {
+      status: "in_progress",
+    });
+    if (updatedPlan) {
+      const matchingBlock = updatedPlan.blocks.find(
+        (b) => b.id === Number(resolvedOptions.planBlockId)
+      );
+      if (matchingBlock && !resolvedOptions.stepTitle) {
+        resolvedOptions.stepTitle = matchingBlock.stepTitle || matchingBlock.title;
+      }
+      emitToRenderer("active-plan-updated", updatedPlan);
+    }
+  }
+  lastDistractingWindowId = null;
+  const state = focusGuard.startFocus(task, thresholdSeconds, resolvedOptions);
+  emitToRenderer("focus-guard-update", state);
+  return state;
+}
+
+function stopActiveFocusSession() {
+  const prevBlockId = focusGuard.getState().activePlanBlock?.id;
+  lastDistractingWindowId = null;
+  const state = focusGuard.stopFocus();
+  if (prevBlockId) {
+    const existingBlock = planRepository.getPlanBlock(prevBlockId);
+    if (existingBlock && existingBlock.status === "in_progress") {
+      const updatedPlan = planRepository.updatePlanBlock(prevBlockId, {
+        status: "pending",
+      });
+      if (updatedPlan) emitToRenderer("active-plan-updated", updatedPlan);
+    }
+  }
+  if (widgetAutoExpandedByGuard && widgetExpanded) {
+    setWidgetExpandedState(false);
+    widgetAutoExpandedByGuard = false;
+  }
+  emitToRenderer("focus-guard-update", state);
+  return state;
+}
+
+function toggleTrayPermission(permissionKey) {
+  const settings = keyStore.loadSettings();
+  const current = settings.permissions?.[permissionKey] !== false;
+  keyStore.saveSettings({
+    permissions: {
+      [permissionKey]: !current,
+    },
+  });
+  syncTrackingStateFromSettings();
+}
+
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  let tasks;
+  try {
+    tasks = planningRepository.getTasks();
+  } catch {
+    tasks = [];
+  }
+
+  const settings = keyStore.loadSettings();
+  const presentation = buildTrayPresentation({
+    focusState: focusGuard.getState(),
+    trackingActive: Boolean(trackingTimer),
+    widgetVisible: Boolean(widgetWin && !widgetWin.isDestroyed()),
+    mainWindowVisible: Boolean(win && !win.isDestroyed() && win.isVisible()),
+    onboardingCompleted: Boolean(settings.onboardingCompleted),
+    tasks,
+    handlers: {
+      onShowMainWindow: () => {
+        showMainWindow().catch((err) => console.warn("Tray show failed:", err.message));
+      },
+      onToggleMainWindow: toggleMainWindowVisibility,
+      onStartFocus: (taskId) => {
+        try {
+          startFocusSessionForTask(taskId, 90);
+        } catch (err) {
+          console.warn("Tray start focus failed:", err.message);
+        }
+      },
+      onStopFocus: () => {
+        stopActiveFocusSession();
+      },
+      onToggleWidget: () => toggleTrayPermission("floatingWidget"),
+      onToggleTracking: () => toggleTrayPermission("activityTracking"),
+      onQuit: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  });
+
+  tray.setToolTip(presentation.tooltip);
+  if (presentation.signature !== lastTraySignature) {
+    lastTraySignature = presentation.signature;
+    tray.setContextMenu(Menu.buildFromTemplate(presentation.template));
+  }
+}
+
+function initTray() {
+  if (tray && !tray.isDestroyed()) return tray;
+  const trayIcon = loadNativeAsset(process.platform === "win32" ? "tray.png" : "icon.png");
+  tray = new Tray(trayIcon);
+  tray.on("click", () => {
+    showMainWindow().catch((err) => console.warn("Tray click failed:", err.message));
+  });
+  tray.on("double-click", () => {
+    showMainWindow().catch((err) => console.warn("Tray double-click failed:", err.message));
+  });
+  refreshTrayMenu();
+  return tray;
 }
 
 async function createWindow() {
@@ -218,11 +397,15 @@ async function createWindow() {
     return win;
   }
 
+  const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
+  const windowIconPath = getAppIconPath(iconFile);
+
   win = new BrowserWindow({
     width: 1220,
     height: 800,
     minWidth: 960,
     minHeight: 620,
+    icon: fs.existsSync(windowIconPath) ? windowIconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -231,12 +414,42 @@ async function createWindow() {
     },
   });
 
+  win.on("close", (event) => {
+    if (!isQuitting && tray && !tray.isDestroyed()) {
+      event.preventDefault();
+      win.hide();
+      refreshTrayMenu();
+      if (!trayNoticeShown) {
+        trayNoticeShown = true;
+        if (process.platform === "win32" && typeof tray.displayBalloon === "function") {
+          try {
+            tray.displayBalloon({
+              iconType: "info",
+              title: "LiveOS is running in the tray",
+              content:
+                "Activity tracking and your Floating Status Orb continue running quietly in the background.",
+            });
+          } catch {
+            // Ignore balloon error on restricted shells
+          }
+        }
+      }
+    }
+  });
+
+  win.on("show", refreshTrayMenu);
+  win.on("hide", refreshTrayMenu);
+
   win.on("closed", () => {
     win = null;
-    closeWidgetWindow();
+    if (isQuitting || !tray) {
+      closeWidgetWindow();
+    }
+    refreshTrayMenu();
   });
 
   await loadFrontend(win);
+  refreshTrayMenu();
   return win;
 }
 
@@ -310,6 +523,9 @@ function emitToRenderer(channel, payload) {
   }
   if (widgetWin && !widgetWin.isDestroyed()) {
     widgetWin.webContents.send(channel, payload);
+  }
+  if (channel === "focus-guard-update" || channel === "key-status-updated") {
+    refreshTrayMenu();
   }
 }
 
@@ -845,12 +1061,17 @@ function registerIpcHandlers() {
   ipcMain.handle("get-tasks", () => planningRepository.getTasks());
   ipcMain.handle("create-task", async (_, task) => {
     const createdTask = planningRepository.createTask(task);
+    refreshTrayMenu();
     rebuildWorkBlocksAndPropose().catch((err) =>
       console.error("Background proposal check failed:", err.message)
     );
     return createdTask;
   });
-  ipcMain.handle("update-task", (_, id, task) => planningRepository.updateTask(id, task));
+  ipcMain.handle("update-task", (_, id, task) => {
+    const updated = planningRepository.updateTask(id, task);
+    refreshTrayMenu();
+    return updated;
+  });
   ipcMain.handle("delete-task", (_, id) => {
     if (focusGuard.getState().activeTask?.id === id) {
       emitToRenderer("focus-guard-update", focusGuard.stopFocus());
@@ -859,7 +1080,9 @@ function registerIpcHandlers() {
         widgetAutoExpandedByGuard = false;
       }
     }
-    return planningRepository.deleteTask(id);
+    const res = planningRepository.deleteTask(id);
+    refreshTrayMenu();
+    return res;
   });
 
   ipcMain.handle("get-task-steps", (_, taskId) => planningRepository.getTaskSteps(taskId));
@@ -892,48 +1115,11 @@ function registerIpcHandlers() {
   ipcMain.handle("get-focus-state", () => focusGuard.getState());
   ipcMain.handle("start-focus", (event, taskId, thresholdSeconds, options) => {
     assertTrustedIpcSender(event);
-    const task = planningRepository.getTask(Number(taskId));
-    if (!task) throw new Error("Task not found.");
-    let resolvedOptions = options && typeof options === "object" ? { ...options } : undefined;
-    if (resolvedOptions?.planBlockId) {
-      const updatedPlan = planRepository.updatePlanBlock(Number(resolvedOptions.planBlockId), {
-        status: "in_progress",
-      });
-      if (updatedPlan) {
-        const matchingBlock = updatedPlan.blocks.find(
-          (b) => b.id === Number(resolvedOptions.planBlockId)
-        );
-        if (matchingBlock && !resolvedOptions.stepTitle) {
-          resolvedOptions.stepTitle = matchingBlock.stepTitle || matchingBlock.title;
-        }
-        emitToRenderer("active-plan-updated", updatedPlan);
-      }
-    }
-    lastDistractingWindowId = null;
-    const state = focusGuard.startFocus(task, thresholdSeconds, resolvedOptions);
-    emitToRenderer("focus-guard-update", state);
-    return state;
+    return startFocusSessionForTask(taskId, thresholdSeconds, options);
   });
   ipcMain.handle("stop-focus", (event) => {
     assertTrustedIpcSender(event);
-    const prevBlockId = focusGuard.getState().activePlanBlock?.id;
-    lastDistractingWindowId = null;
-    const state = focusGuard.stopFocus();
-    if (prevBlockId) {
-      const existingBlock = planRepository.getPlanBlock(prevBlockId);
-      if (existingBlock && existingBlock.status === "in_progress") {
-        const updatedPlan = planRepository.updatePlanBlock(prevBlockId, {
-          status: "pending",
-        });
-        if (updatedPlan) emitToRenderer("active-plan-updated", updatedPlan);
-      }
-    }
-    if (widgetAutoExpandedByGuard && widgetExpanded) {
-      setWidgetExpandedState(false);
-      widgetAutoExpandedByGuard = false;
-    }
-    emitToRenderer("focus-guard-update", state);
-    return state;
+    return stopActiveFocusSession();
   });
   ipcMain.handle("snooze-focus-target", (event, targetKey, durationMinutes) => {
     assertTrustedIpcSender(event);
@@ -1103,13 +1289,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("open-main-app", async () => {
-    if (!win || win.isDestroyed()) {
-      await createWindow();
-    } else if (win.isMinimized()) {
-      win.restore();
-    }
-    win.show();
-    win.focus();
+    await showMainWindow();
     widgetAutoExpandedByGuard = false;
     setWidgetExpandedState(false);
   });
@@ -1337,24 +1517,28 @@ function registerIpcHandlers() {
   });
 }
 
-app.whenReady().then(async () => {
-  initDatabase();
-  focusGuard.setCustomRules(focusRepository.getFocusRules());
-  focusGuard.setSaveStats(focusRepository.getFocusSaveStats());
-  geminiGateway.setLedgerLogger(privacyLedgerRepository.logPrivacyEvent);
-  registerIpcHandlers();
+if (gotSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    initDatabase();
+    focusGuard.setCustomRules(focusRepository.getFocusRules());
+    focusGuard.setSaveStats(focusRepository.getFocusSaveStats());
+    geminiGateway.setLedgerLogger(privacyLedgerRepository.logPrivacyEvent);
+    registerIpcHandlers();
 
-  powerMonitor.on("suspend", () => flushSession("suspend"));
-  powerMonitor.on("lock-screen", () => flushSession("lock-screen"));
-  powerMonitor.on("unlock-screen", () => {
-    isIdle = false;
+    powerMonitor.on("suspend", () => flushSession("suspend"));
+    powerMonitor.on("lock-screen", () => flushSession("lock-screen"));
+    powerMonitor.on("unlock-screen", () => {
+      isIdle = false;
+    });
+
+    initTray();
+    await createWindow();
+    syncTrackingStateFromSettings();
   });
-
-  await createWindow();
-  syncTrackingStateFromSettings();
-});
+}
 
 app.on("before-quit", () => {
+  isQuitting = true;
   if (trackingTimer) {
     clearInterval(trackingTimer);
     trackingTimer = null;
@@ -1362,11 +1546,15 @@ app.on("before-quit", () => {
   flushSession("quit");
   closeBrowserBridge();
   closeWidgetWindow();
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy();
+    tray = null;
+  }
   closeDatabase();
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
+  if (isQuitting || (!tray && process.platform !== "darwin")) {
     app.quit();
   }
 });

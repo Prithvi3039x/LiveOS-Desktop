@@ -165,4 +165,7 @@ test("main.js enforces sandboxed webPreferences and trusted IPC sender checks", 
   assert.ok(mainSrc.includes("sandbox: true"));
   assert.ok(mainSrc.includes("function assertTrustedIpcSender"));
   assert.ok(mainSrc.includes("isSelfWindow"));
+  assert.ok(mainSrc.includes("requestSingleInstanceLock"));
+  assert.ok(mainSrc.includes("new Tray("));
+  assert.ok(mainSrc.includes("isQuitting"));
 });

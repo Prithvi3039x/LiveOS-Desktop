@@ -33,11 +33,13 @@
       "package.json",
       "ai/**/*",
       "browser/**/*",
+      "build/**/*",
       "database/**/*.js",
       "frontend/dist/**/*",
       "!**/*.db",
       "!**/*.db-*",
-      "!.env"
+      "!.env",
+      "!.local-data/**"
     ],
     "extraResources": [
       {
@@ -46,12 +48,14 @@
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "portable",
         "nsis"
       ]
     },
     "nsis": {
+      "shortcutName": "LiveOS",
       "oneClick": true,
       "perMachine": false
     }

@@ -13,6 +13,12 @@ test("frontend Vite build config, CSS classes, and electron-builder rules are pr
   assert.strictEqual(pkg.build.appId, "com.liveos.desktop");
   assert.ok(pkg.build.files.includes("!**/*.db"));
   assert.ok(pkg.build.files.includes("!.env"));
+  assert.ok(pkg.build.files.includes("!.local-data/**"));
+  assert.ok(pkg.build.files.includes("build/**/*"));
+  assert.strictEqual(pkg.build.win.icon, "build/icon.ico");
+  assert.ok(fs.existsSync(path.join(rootDir, "build", "icon.ico")));
+  assert.ok(fs.existsSync(path.join(rootDir, "build", "icon.png")));
+  assert.ok(fs.existsSync(path.join(rootDir, "build", "tray.png")));
   assert.ok(pkg.build.asarUnpack.includes("node_modules/get-windows/**"));
 
   // Relative asset base required for Electron file:// dist loading
