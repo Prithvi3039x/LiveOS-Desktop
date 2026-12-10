@@ -254,9 +254,49 @@ async function getStepGuidance({ task = null, step = null, blocker = "" } = {}) 
   };
 }
 
+function extendBlockAndReschedule({ blockId, extendMinutes = 10, nowMinutes = null } = {}) {
+  const block = planRepository.getPlanBlock(blockId);
+  if (!block) {
+    throw new Error("Plan block not found.");
+  }
+  const plan = planRepository.getPlanById(block.planId);
+  if (!plan) {
+    throw new Error("Active plan not found.");
+  }
+
+  const now = new Date();
+  const resolvedNow =
+    typeof nowMinutes === "number" && Number.isFinite(nowMinutes)
+      ? nowMinutes
+      : now.getHours() * 60 + now.getMinutes();
+
+  const constraints = planningRepository.getActiveConstraintsForDate();
+  const rescheduled = localPlanner.extendBlockWithGapPreservation({
+    blocks: plan.blocks || [],
+    targetBlockId: block.id,
+    extendMinutes,
+    constraints,
+    nowMinutes: resolvedNow,
+  });
+
+  if (rescheduled.updatedBlocks.length === 0) {
+    return { plan, extendedBlock: null, shiftedCount: 0 };
+  }
+
+  const updatedPlan = planRepository.applyBlockScheduleUpdates(plan.id, rescheduled.updatedBlocks);
+  return {
+    plan: updatedPlan,
+    extendedBlock:
+      updatedPlan?.blocks?.find((b) => Number(b.id) === Number(block.id)) ||
+      rescheduled.extendedBlock,
+    shiftedCount: rescheduled.shiftedCount,
+  };
+}
+
 module.exports = {
   clarifyGoal,
   buildGuidedPlan,
   replanRemaining,
   getStepGuidance,
+  extendBlockAndReschedule,
 };

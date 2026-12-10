@@ -772,6 +772,88 @@ function buildLocalStepGuidance({ task = {}, step = {}, blocker = "" } = {}) {
   };
 }
 
+function extendBlockWithGapPreservation({
+  blocks = [],
+  targetBlockId,
+  extendMinutes = 10,
+  constraints = [],
+  nowMinutes = null,
+} = {}) {
+  const safeExtend = Math.max(1, Math.min(240, Math.round(Number(extendMinutes || 0))));
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return { updatedBlocks: [], extendedBlock: null, shiftedCount: 0 };
+  }
+
+  const targetIdx = blocks.findIndex((b) => Number(b.id) === Number(targetBlockId));
+  if (targetIdx === -1) {
+    return { updatedBlocks: [], extendedBlock: null, shiftedCount: 0 };
+  }
+
+  const targetBlock = blocks[targetIdx];
+  const origTargetStart =
+    parseTimeToMinutes(targetBlock.startTime ?? targetBlock.start_time) ?? 9 * 60;
+  const origTargetEnd =
+    parseTimeToMinutes(targetBlock.endTime ?? targetBlock.end_time) ?? origTargetStart + 30;
+  const clockBaseline =
+    typeof nowMinutes === "number" && Number.isFinite(nowMinutes) ? Math.round(nowMinutes) : null;
+  const endBaseline =
+    clockBaseline !== null ? Math.max(origTargetEnd, clockBaseline) : origTargetEnd;
+  const nextTargetEnd = Math.min(23 * 60 + 59, endBaseline + safeExtend);
+
+  const blocked = buildBlockedRanges(constraints);
+  const endOfDay = 23 * 60 + 59;
+
+  const updatedTarget = {
+    id: targetBlock.id,
+    startTime: formatMinutesToHHMM(origTargetStart),
+    endTime: formatMinutesToHHMM(nextTargetEnd),
+  };
+
+  const updatedBlocks = [updatedTarget];
+  let cursor = nextTargetEnd;
+  let prevOrigEnd = origTargetEnd;
+  let shiftedCount = 0;
+
+  for (let i = targetIdx + 1; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b.status === "completed" || b.status === "skipped") {
+      continue;
+    }
+
+    const origStart = parseTimeToMinutes(b.startTime ?? b.start_time) ?? prevOrigEnd;
+    const origEnd = parseTimeToMinutes(b.endTime ?? b.end_time) ?? origStart + 30;
+    const duration = Math.max(5, origEnd - origStart);
+    const gapFromPrev = Math.max(0, origStart - prevOrigEnd);
+
+    let nextStart = Math.min(endOfDay - duration, cursor + gapFromPrev);
+    if (nextStart < cursor) nextStart = cursor;
+
+    while (nextStart + duration <= endOfDay) {
+      const collision = blocked.find((r) => nextStart < r.end && nextStart + duration > r.start);
+      if (!collision) break;
+      if (collision.end + duration > endOfDay) break;
+      nextStart = collision.end;
+    }
+
+    const nextEnd = Math.min(endOfDay, nextStart + duration);
+    updatedBlocks.push({
+      id: b.id,
+      startTime: formatMinutesToHHMM(nextStart),
+      endTime: formatMinutesToHHMM(nextEnd),
+    });
+
+    cursor = nextEnd;
+    prevOrigEnd = origEnd;
+    shiftedCount += 1;
+  }
+
+  return {
+    updatedBlocks,
+    extendedBlock: updatedTarget,
+    shiftedCount,
+  };
+}
+
 module.exports = {
   getLocalDateKey,
   filterConstraintsForDate,
@@ -786,4 +868,5 @@ module.exports = {
   buildLocalGuidedPlan,
   buildLocalReplan,
   buildLocalStepGuidance,
+  extendBlockWithGapPreservation,
 };

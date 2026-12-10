@@ -574,6 +574,48 @@ function replacePendingBlocks(planId, newBlocks = [], { summary = null, source =
   return getPlanById(id);
 }
 
+function applyBlockScheduleUpdates(planId, updates = []) {
+  const id = Number(planId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+
+  const db = getDb();
+  const plan = db.prepare(`SELECT id FROM plans WHERE id = ?`).get(id);
+  if (!plan) return null;
+
+  const updateStmt = db.prepare(`
+    UPDATE plan_blocks
+    SET start_time = ?,
+        end_time = ?
+    WHERE id = ? AND plan_id = ?
+  `);
+
+  db.exec("BEGIN");
+  try {
+    for (const item of updates || []) {
+      const blockId = Number(item?.id);
+      if (!Number.isInteger(blockId) || blockId <= 0) continue;
+      const existing = db
+        .prepare(`SELECT start_time, end_time FROM plan_blocks WHERE id = ? AND plan_id = ?`)
+        .get(blockId, id);
+      if (!existing) continue;
+      const resolved = resolveBlockTimeWindow(
+        parseTimeToMinutes(item.startTime) !== null ? item.startTime : existing.start_time,
+        parseTimeToMinutes(item.endTime) !== null ? item.endTime : existing.end_time,
+        null
+      );
+      updateStmt.run(resolved.startTime, resolved.endTime, blockId, id);
+    }
+
+    db.prepare(`UPDATE plans SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(id);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+
+  return getPlanById(id);
+}
+
 function archivePlan(planId) {
   const id = Number(planId);
   if (!Number.isInteger(id) || id <= 0) return false;
@@ -600,5 +642,6 @@ module.exports = {
   updatePlanBlock,
   incrementBlockSeconds,
   replacePendingBlocks,
+  applyBlockScheduleUpdates,
   archivePlan,
 };

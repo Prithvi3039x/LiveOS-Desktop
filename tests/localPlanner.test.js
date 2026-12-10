@@ -97,3 +97,30 @@ test("localPlanner generates constraint-safe day plans, feasibility checks, repl
   assert.strictEqual(micro.micro_steps.length, 3);
   assert.ok(micro.starter_5min.includes("Fix edge case"));
 });
+
+test("extendBlockWithGapPreservation preserves gaps and jumps around constraints", () => {
+  const blocks = [
+    { id: 1, status: "completed", startTime: "19:00", endTime: "19:20" },
+    { id: 2, status: "in_progress", startTime: "19:20", endTime: "19:25" },
+    // 10m original gap after Step 2
+    { id: 3, status: "pending", startTime: "19:35", endTime: "19:45" },
+    // 0m original gap after Step 3
+    { id: 4, status: "pending", startTime: "19:45", endTime: "20:00" },
+  ];
+  const constraints = [{ label: "Dinner", startTime: "20:00", endTime: "20:30" }];
+
+  const result = localPlanner.extendBlockWithGapPreservation({
+    blocks,
+    targetBlockId: 2,
+    extendMinutes: 15,
+    constraints,
+    nowMinutes: 19 * 60 + 25,
+  });
+
+  assert.strictEqual(result.shiftedCount, 2);
+  assert.deepStrictEqual(result.updatedBlocks, [
+    { id: 2, startTime: "19:20", endTime: "19:40" },
+    { id: 3, startTime: "19:50", endTime: "20:00" },
+    { id: 4, startTime: "20:30", endTime: "20:45" },
+  ]);
+});

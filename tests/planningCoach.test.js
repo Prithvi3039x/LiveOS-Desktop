@@ -86,6 +86,51 @@ test("planningCoach clarifies goals, builds constraint-safe guided plans, replan
     });
     assert.ok(help.starter5Min.length > 10);
     assert.strictEqual(help.microSteps.length, 3);
+
+    // Extend active pending block safely around a constraint
+    planningRepo.createConstraint({
+      label: "Evening Break",
+      startTime: "15:20",
+      endTime: "15:40",
+    });
+    const shiftSeed = planRepo.savePlan({
+      taskId: task.id,
+      summary: "Shift test",
+      source: "local",
+      blocks: [
+        {
+          taskId: task.id,
+          title: "Done Step",
+          status: "completed",
+          startTime: "14:00",
+          endTime: "14:30",
+        },
+        {
+          taskId: task.id,
+          title: "Active Step",
+          status: "in_progress",
+          startTime: "14:30",
+          endTime: "15:00",
+        },
+        {
+          taskId: task.id,
+          title: "Final Step",
+          status: "pending",
+          startTime: "15:05",
+          endTime: "15:25",
+        },
+      ],
+    });
+    const extended = planningCoach.extendBlockAndReschedule({
+      blockId: shiftSeed.blocks[1].id,
+      extendMinutes: 15,
+      nowMinutes: 15 * 60,
+    });
+    assert.strictEqual(extended.shiftedCount, 1);
+    assert.strictEqual(extended.plan.blocks[0].startTime, "14:00");
+    assert.strictEqual(extended.plan.blocks[1].endTime, "15:15");
+    assert.strictEqual(extended.plan.blocks[2].startTime, "15:40");
+    assert.strictEqual(extended.plan.blocks[2].endTime, "16:00");
   } finally {
     keyStore.loadSettings = origLoadSettings;
     closeDatabase();
