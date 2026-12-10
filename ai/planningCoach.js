@@ -49,7 +49,7 @@ function sanitizeGeneratedBlocks(blocks = [], validTaskId = null, validStepIds =
 }
 
 async function clarifyGoal(goalDraft = {}) {
-  const constraints = planningRepository.getConstraints();
+  const constraints = planningRepository.getActiveConstraintsForDate();
   const energyPreferences = planningRepository.getEnergyPreferences();
   const recentAnalytics = sessionRepository.getActivityAnalytics(7);
   const currentHour = new Date().getHours();
@@ -118,7 +118,7 @@ async function buildGuidedPlan({
 } = {}) {
   const resolvedConstraints = Array.isArray(constraints)
     ? constraints
-    : planningRepository.getConstraints();
+    : planningRepository.getActiveConstraintsForDate();
   const resolvedEnergy = Array.isArray(energyPreferences)
     ? energyPreferences
     : planningRepository.getEnergyPreferences();
@@ -193,7 +193,7 @@ async function replanRemaining({
 
   const resolvedConstraints = Array.isArray(constraints)
     ? constraints
-    : planningRepository.getConstraints();
+    : planningRepository.getActiveConstraintsForDate();
   const resolvedEnergy = Array.isArray(energyPreferences)
     ? energyPreferences
     : planningRepository.getEnergyPreferences();

@@ -49,6 +49,22 @@ contextBridge.exposeInMainWorld("liveOS", {
   updateConstraint: (id, constraint) => ipcRenderer.invoke("update-constraint", id, constraint),
   deleteConstraint: (id) => ipcRenderer.invoke("delete-constraint", id),
 
+  getCalendarStatus: () => ipcRenderer.invoke("get-calendar-status"),
+  saveGoogleCalendarClient: (payload) => ipcRenderer.invoke("save-google-calendar-client", payload),
+  clearGoogleCalendarClient: () => ipcRenderer.invoke("clear-google-calendar-client"),
+  connectGoogleCalendar: () => ipcRenderer.invoke("connect-google-calendar"),
+  syncCalendarNow: () => ipcRenderer.invoke("sync-calendar-now"),
+  setSelectedCalendars: (calendarIds) => ipcRenderer.invoke("set-selected-calendars", calendarIds),
+  saveCalendarIcsUrl: (feedUrl) => ipcRenderer.invoke("save-calendar-ics-url", feedUrl),
+  importCalendarIcsFile: () => ipcRenderer.invoke("import-calendar-ics-file"),
+  setCalendarSyncPreferences: (prefs) => ipcRenderer.invoke("set-calendar-sync-preferences", prefs),
+  disconnectCalendar: (opts) => ipcRenderer.invoke("disconnect-calendar", opts),
+  onConstraintsUpdated: (callback) => {
+    const handler = (_, data) => callback(data);
+    ipcRenderer.on("constraints-updated", handler);
+    return () => ipcRenderer.removeListener("constraints-updated", handler);
+  },
+
   getEnergyPreferences: () => ipcRenderer.invoke("get-energy-preferences"),
   saveEnergyPreferences: (preferences) =>
     ipcRenderer.invoke("save-energy-preferences", preferences),

@@ -37,10 +37,19 @@ export type Constraint = {
   startTime: string | null;
   endTime: string | null;
   notes: string | null;
+  source?: string;
+  externalId?: string | null;
+  calendarId?: string | null;
+  eventDate?: string | null;
   createdAt: string;
 };
 
-export type ConstraintInput = Omit<Constraint, "id" | "createdAt">;
+export type ConstraintInput = Pick<
+  Constraint,
+  "label" | "startTime" | "endTime" | "notes"
+> & {
+  eventDate?: string | null;
+};
 
 export type EnergyPreference = {
   id?: number;

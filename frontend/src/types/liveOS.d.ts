@@ -145,6 +145,44 @@ export type LiveOSPermissions = {
   cloudTaskMatching: boolean;
   cloudWeeklySummary: boolean;
   cloudPlanning: boolean;
+  cloudCalendarSync: boolean;
+};
+
+export type CalendarProvider = "none" | "google_oauth" | "ics_url" | "ics_file";
+
+export type GoogleCalendarItem = {
+  id: string;
+  summary: string;
+  primary: boolean;
+  backgroundColor: string | null;
+};
+
+export type CalendarSyncStatus = {
+  provider: CalendarProvider;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  selectedCalendarIds: string[];
+  lastSyncAt: string | null;
+  lastSyncStatus: "idle" | "syncing" | "success" | "error";
+  lastSyncError: string | null;
+  lastSyncedCount: number;
+  accountEmail: string | null;
+  hasOAuthTokens: boolean;
+  hasIcsUrl: boolean;
+  oauthConfigured: boolean;
+  oauthClientIdMasked: string | null;
+  oauthClientSource: "safeStorage" | "env" | "none";
+  calendars: GoogleCalendarItem[];
+  remoteSyncAllowed: boolean;
+};
+
+export type CalendarSyncResult = {
+  ok: boolean;
+  canceled?: boolean;
+  error?: string;
+  syncedCount?: number;
+  status: CalendarSyncStatus;
+  constraints: Constraint[];
 };
 
 export type KeyStatus = {
@@ -385,6 +423,24 @@ type LiveOSApi = {
     constraint: ConstraintInput
   ) => Promise<Constraint>;
   deleteConstraint: (id: number) => Promise<void>;
+
+  getCalendarStatus?: () => Promise<CalendarSyncStatus>;
+  saveGoogleCalendarClient?: (payload: {
+    clientId: string;
+    clientSecret?: string;
+  }) => Promise<CalendarSyncStatus>;
+  clearGoogleCalendarClient?: () => Promise<CalendarSyncStatus>;
+  connectGoogleCalendar?: () => Promise<CalendarSyncResult>;
+  syncCalendarNow?: () => Promise<CalendarSyncResult>;
+  setSelectedCalendars?: (calendarIds: string[]) => Promise<CalendarSyncResult>;
+  saveCalendarIcsUrl?: (feedUrl: string) => Promise<CalendarSyncResult>;
+  importCalendarIcsFile?: () => Promise<CalendarSyncResult>;
+  setCalendarSyncPreferences?: (prefs: {
+    autoSyncEnabled?: boolean;
+    syncIntervalMinutes?: number;
+  }) => Promise<CalendarSyncStatus>;
+  disconnectCalendar?: (opts?: { clearEvents?: boolean }) => Promise<CalendarSyncResult>;
+  onConstraintsUpdated?: (callback: (data: CalendarSyncResult) => void) => () => void;
 
   getEnergyPreferences: () => Promise<EnergyPreference[]>;
   saveEnergyPreferences: (

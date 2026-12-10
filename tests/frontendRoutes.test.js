@@ -13,6 +13,10 @@ test("renderer respects Electron sandbox isolation and Figma section navigation 
     path.join(srcDir, "components", "FocusRulesCard.tsx"),
     "utf8"
   );
+  const constraintsSrc = fs.readFileSync(
+    path.join(srcDir, "components", "ConstraintsSection.tsx"),
+    "utf8"
+  );
   const onboardingSrc = fs.readFileSync(
     path.join(srcDir, "components", "OnboardingFlow.tsx"),
     "utf8"
@@ -26,6 +30,7 @@ test("renderer respects Electron sandbox isolation and Figma section navigation 
   assert.ok(activitySrc.includes("Distractions Avoided"));
   assert.ok(focusRulesSrc.includes("Always Allow during Focus"));
   assert.ok(focusRulesSrc.includes("Strict Distractions"));
+  assert.ok(constraintsSrc.includes("Read-Only Calendar Sync"));
   assert.ok(onboardingSrc.includes("floatingWidget"));
 
   // Confirm all 8 navigation sections exist in both Sidebar and App.tsx

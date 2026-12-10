@@ -4,6 +4,7 @@ const path = require("path");
 const {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -38,6 +39,7 @@ const focusGuard = require("./ai/focusGuard");
 const keyStore = require("./ai/keyStore");
 const geminiGateway = require("./ai/geminiGateway");
 const planningCoach = require("./ai/planningCoach");
+const calendarSyncService = require("./ai/calendarSyncService");
 
 const POLL_INTERVAL_MS = 3000;
 const CHECKPOINT_INTERVAL_MS = 60000;
@@ -60,6 +62,7 @@ let widgetAutoExpandedByGuard = false;
 let lastEmittedActivity = null;
 let currentSession = null;
 let trackingTimer = null;
+let calendarSyncTimer = null;
 let isPolling = false;
 let isIdle = false;
 let activeWindowFn = null;
@@ -1006,7 +1009,34 @@ function syncTrackingStateFromSettings() {
     closeWidgetWindow();
   }
 
+  syncCalendarAutoLoop();
   emitToRenderer("key-status-updated", getExtendedKeyStatus());
+}
+
+function stopCalendarAutoLoop() {
+  if (calendarSyncTimer) {
+    clearInterval(calendarSyncTimer);
+    calendarSyncTimer = null;
+  }
+}
+
+function syncCalendarAutoLoop() {
+  stopCalendarAutoLoop();
+  const settings = keyStore.loadSettings();
+  const status = calendarSyncService.getCalendarStatus();
+  const canAutoSync =
+    Boolean(settings.onboardingCompleted) &&
+    status.remoteSyncAllowed &&
+    status.autoSyncEnabled &&
+    (status.provider === "google_oauth" || status.provider === "ics_url");
+
+  if (!canAutoSync) return;
+
+  const intervalMs = Math.max(5, Number(status.syncIntervalMinutes || 15)) * 60_000;
+  calendarSyncTimer = setInterval(async () => {
+    const res = await calendarSyncService.syncActiveCalendar();
+    emitToRenderer("constraints-updated", res);
+  }, intervalMs);
 }
 
 function reevaluateCurrentSessionFocus() {
@@ -1105,6 +1135,88 @@ function registerIpcHandlers() {
     planningRepository.updateConstraint(id, constraint)
   );
   ipcMain.handle("delete-constraint", (_, id) => planningRepository.deleteConstraint(id));
+
+  // Read-only Calendar Sync (OAuth 2.0 PKCE & .ics)
+  ipcMain.handle("get-calendar-status", () => calendarSyncService.getCalendarStatus());
+  ipcMain.handle("save-google-calendar-client", (event, payload = {}) => {
+    assertTrustedIpcSender(event);
+    return calendarSyncService.saveGoogleOAuthClient(payload);
+  });
+  ipcMain.handle("clear-google-calendar-client", (event) => {
+    assertTrustedIpcSender(event);
+    return calendarSyncService.clearGoogleOAuthClient();
+  });
+  ipcMain.handle("connect-google-calendar", async (event) => {
+    assertTrustedIpcSender(event);
+    const res = await calendarSyncService.connectGoogleOAuth();
+    syncCalendarAutoLoop();
+    emitToRenderer("constraints-updated", res);
+    return res;
+  });
+  ipcMain.handle("sync-calendar-now", async (event) => {
+    assertTrustedIpcSender(event);
+    const res = await calendarSyncService.syncActiveCalendar();
+    emitToRenderer("constraints-updated", res);
+    return res;
+  });
+  ipcMain.handle("set-selected-calendars", async (event, calendarIds) => {
+    assertTrustedIpcSender(event);
+    calendarSyncService.setSelectedCalendars(calendarIds);
+    const res = await calendarSyncService.syncActiveCalendar();
+    emitToRenderer("constraints-updated", res);
+    return res;
+  });
+  ipcMain.handle("save-calendar-ics-url", async (event, feedUrl) => {
+    assertTrustedIpcSender(event);
+    const res = await calendarSyncService.saveAndSyncIcsFeed(feedUrl);
+    syncCalendarAutoLoop();
+    emitToRenderer("constraints-updated", res);
+    return res;
+  });
+  ipcMain.handle("import-calendar-ics-file", async (event) => {
+    assertTrustedIpcSender(event);
+    const dialogOpts = {
+      title: "Import Calendar (.ics) File",
+      properties: ["openFile"],
+      filters: [{ name: "iCalendar Files", extensions: ["ics"] }],
+    };
+    const picked =
+      win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts);
+    if (picked.canceled || !picked.filePaths?.length) {
+      return {
+        ok: false,
+        canceled: true,
+        status: calendarSyncService.getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      };
+    }
+    const filePath = picked.filePaths[0];
+    const stat = fs.statSync(filePath);
+    if (stat.size > 5 * 1024 * 1024) {
+      throw new Error("Selected .ics file exceeds 5 MB limit.");
+    }
+    const rawText = fs.readFileSync(filePath, "utf8");
+    const res = calendarSyncService.importIcsContent(rawText, {
+      fileName: path.basename(filePath),
+    });
+    emitToRenderer("constraints-updated", res);
+    return res;
+  });
+  ipcMain.handle("set-calendar-sync-preferences", (event, prefs = {}) => {
+    assertTrustedIpcSender(event);
+    const status = calendarSyncService.updateCalendarSyncPreferences(prefs);
+    syncCalendarAutoLoop();
+    return status;
+  });
+  ipcMain.handle("disconnect-calendar", async (event, opts = {}) => {
+    assertTrustedIpcSender(event);
+    const res = await calendarSyncService.disconnectCalendar(opts);
+    syncCalendarAutoLoop();
+    emitToRenderer("constraints-updated", res);
+    return res;
+  });
 
   ipcMain.handle("get-energy-preferences", () => planningRepository.getEnergyPreferences());
   ipcMain.handle("save-energy-preferences", (_, preferences) =>
@@ -1326,7 +1438,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle("generate-day-plan", async () => {
     const tasks = planningRepository.getTasks();
-    const constraints = planningRepository.getConstraints();
+    const constraints = planningRepository.getActiveConstraintsForDate();
     const energyPreferences = planningRepository.getEnergyPreferences();
     return geminiGateway.generateDayPlanWithGemini({
       tasks,
@@ -1534,11 +1646,28 @@ if (gotSingleInstanceLock) {
     initTray();
     await createWindow();
     syncTrackingStateFromSettings();
+
+    // Non-blocking startup sync if user already connected a remote calendar
+    setTimeout(() => {
+      const status = calendarSyncService.getCalendarStatus();
+      if (
+        keyStore.loadSettings().onboardingCompleted &&
+        status.remoteSyncAllowed &&
+        status.autoSyncEnabled &&
+        (status.provider === "google_oauth" || status.provider === "ics_url")
+      ) {
+        calendarSyncService
+          .syncActiveCalendar()
+          .then((res) => emitToRenderer("constraints-updated", res))
+          .catch((err) => console.warn("Startup calendar sync skipped:", err.message));
+      }
+    }, 3000);
   });
 }
 
 app.on("before-quit", () => {
   isQuitting = true;
+  stopCalendarAutoLoop();
   if (trackingTimer) {
     clearInterval(trackingTimer);
     trackingTimer = null;

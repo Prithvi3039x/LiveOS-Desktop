@@ -71,6 +71,13 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
     "getFocusStats",
     "closeDistractionTab",
     "returnToWork",
+    "getConstraints",
+    "getCalendarStatus",
+    "connectGoogleCalendar",
+    "syncCalendarNow",
+    "saveCalendarIcsUrl",
+    "importCalendarIcsFile",
+    "disconnectCalendar",
     "getTasks",
     "createTask",
     "getKeyStatus",
@@ -134,6 +141,12 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
   assert.deepStrictEqual(invoked[6], {
     channel: "delete-focus-rule",
     args: [3],
+  });
+
+  exposedApi.syncCalendarNow();
+  assert.deepStrictEqual(invoked[7], {
+    channel: "sync-calendar-now",
+    args: [],
   });
 
   exposedApi.moveWidget(120, 240);

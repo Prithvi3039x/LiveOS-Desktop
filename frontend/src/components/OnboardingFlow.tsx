@@ -17,6 +17,7 @@ const DEFAULT_PERMISSIONS: LiveOSPermissions = {
   cloudTaskMatching: true,
   cloudWeeklySummary: true,
   cloudPlanning: true,
+  cloudCalendarSync: true,
 };
 
 const CLOUD_TOGGLES: {
@@ -26,6 +27,7 @@ const CLOUD_TOGGLES: {
     | "cloudTaskMatching"
     | "cloudWeeklySummary"
     | "cloudPlanning"
+    | "cloudCalendarSync"
   >;
   label: string;
   description: string;
@@ -49,6 +51,11 @@ const CLOUD_TOGGLES: {
     key: "cloudPlanning",
     label: "Planning suggestions",
     description: "Generate step breakdowns and daily focus schedules.",
+  },
+  {
+    key: "cloudCalendarSync",
+    label: "Read-only calendar sync",
+    description: "Pull busy meetings from Google Calendar or HTTPS .ics feeds into Constraints.",
   },
 ];
 
@@ -102,7 +109,8 @@ export default function OnboardingFlow({ initialStatus, onComplete }: Props) {
     permissions.cloudClassification ||
     permissions.cloudTaskMatching ||
     permissions.cloudWeeklySummary ||
-    permissions.cloudPlanning;
+    permissions.cloudPlanning ||
+    permissions.cloudCalendarSync;
 
   function togglePermission(key: keyof LiveOSPermissions) {
     setPermissions((prev) => ({

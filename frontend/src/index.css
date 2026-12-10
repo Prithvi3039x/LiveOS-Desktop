@@ -46,6 +46,7 @@ select option {
   scrollbar-gutter: stable;
   scrollbar-color: #30363d #0d1117;
   scrollbar-width: thin;
+  overscroll-behavior: contain;
 }
 
 /* Scrollbar-free horizontal timeline (Figma-clean crisp blocks) */
@@ -156,7 +157,9 @@ progress.liveos-progress::-moz-progress-bar {
 }
 
 .table-wrapper {
+  position: relative;
   overflow: auto;
+  overscroll-behavior: contain;
   max-inline-size: 100%;
   max-block-size: min(460px, 75vh);
   container-type: inline-size;

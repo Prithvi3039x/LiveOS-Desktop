@@ -100,15 +100,15 @@ function MainAppShell() {
   }
 
   return (
-    <div className="bg-[#0D1117] text-[#E6EDF3] h-screen flex overflow-hidden">
+    <div className="relative bg-[#0D1117] text-[#E6EDF3] h-screen flex overflow-clip">
       <Sidebar
         active={section}
         onChange={setSection}
         trackingActive={bootStatus.permissions?.activityTracking !== false}
       />
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
         <TopBar activeSection={section} onNavigate={setSection} />
-        <main className="flex-1 min-w-0 overflow-y-auto main-scroll px-6 py-5">
+        <main className="relative flex-1 min-w-0 min-h-0 overflow-y-auto main-scroll px-6 py-5">
           <div className="w-full">
             <FocusBanner
               trackingEnabled={

@@ -33,5 +33,5 @@ Users can export the audit log as JSON or clear it from **Gemini & Privacy**.
 
 ## 4. Credential Protection & Granular Consent (`ai/keyStore.js`)
 
-- Gemini API keys are encrypted via Electron `safeStorage` in the OS keychain (`gemini_key.enc`). Outside Electron or when encryption is unavailable, keys remain strictly in memory (`inMemoryKey`) rather than plaintext disk storage.
-- Users can toggle **Strict Local Mode** (`local_only`) globally or disable individual device/cloud scopes (`activityTracking`, `browserBridge`, `focusNotifications`, `floatingWidget`, `cloudClassification`, `cloudTaskMatching`, `cloudWeeklySummary`, `cloudPlanning`).
+- Gemini API keys, Google OAuth Calendar tokens (`calendar.readonly`), and private `.ics` feed URLs are encrypted via Electron `safeStorage` in the OS keychain (`gemini_key.enc`, `calendar_secrets.enc`). Outside Electron or when encryption is unavailable, credentials stay strictly in memory rather than plaintext disk storage.
+- Users can toggle **Strict Local Mode** (`local_only`) globally or disable individual device/cloud scopes (`activityTracking`, `browserBridge`, `focusNotifications`, `floatingWidget`, `cloudClassification`, `cloudTaskMatching`, `cloudWeeklySummary`, `cloudPlanning`, `cloudCalendarSync`). Remote HTTPS `.ics` calendar URLs also enforce SSRF blocks against non-HTTPS schemes and loopback/private/link-local addresses.

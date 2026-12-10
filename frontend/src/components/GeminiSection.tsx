@@ -89,6 +89,12 @@ const PERMISSION_CONTROLS: {
     hint: "Goal breakdown and Smart Day Plan scheduling.",
     scope: "Cloud",
   },
+  {
+    key: "cloudCalendarSync",
+    label: "Read-only calendar sync",
+    hint: "Read Google Calendar or HTTPS .ics busy blocks into Constraints.",
+    scope: "Cloud",
+  },
 ];
 
 export default function GeminiSection({
@@ -169,7 +175,8 @@ export default function GeminiSection({
       !perms.cloudClassification &&
       !perms.cloudTaskMatching &&
       !perms.cloudWeeklySummary &&
-      !perms.cloudPlanning;
+      !perms.cloudPlanning &&
+      !perms.cloudCalendarSync;
 
     const payload: Parameters<typeof window.liveOS.saveAiSettings>[0] = {
       aiMode: mode,
@@ -181,6 +188,7 @@ export default function GeminiSection({
         cloudTaskMatching: true,
         cloudWeeklySummary: true,
         cloudPlanning: true,
+        cloudCalendarSync: true,
       };
     }
 
@@ -201,7 +209,8 @@ export default function GeminiSection({
       key === "cloudClassification" ||
       key === "cloudTaskMatching" ||
       key === "cloudWeeklySummary" ||
-      key === "cloudPlanning";
+      key === "cloudPlanning" ||
+      key === "cloudCalendarSync";
 
     const next = await window.liveOS.saveAiSettings({
       ...(isCloudKey && nextVal ? { aiMode: "hybrid" as const } : {}),

@@ -199,9 +199,58 @@ function reorderTaskSteps(taskId, orderedIds) {
 // Constraints
 // ----------------------------
 
+function getLocalDateKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function mapConstraint(row) {
+  return {
+    id: row.id,
+    label: row.label,
+    startTime: row.startTime || null,
+    endTime: row.endTime || null,
+    notes: row.notes || null,
+    source: row.source || "manual",
+    externalId: row.external_id || null,
+    calendarId: row.calendar_id || null,
+    eventDate: row.event_date || null,
+    createdAt: row.createdAt,
+  };
+}
+
 function getConstraints() {
   const db = getDb();
-  return db.prepare(`SELECT * FROM constraints ORDER BY createdAt DESC`).all();
+  const rows = db
+    .prepare(
+      `
+      SELECT * FROM constraints
+      ORDER BY
+        CASE WHEN event_date IS NULL THEN 0 ELSE 1 END ASC,
+        event_date ASC,
+        startTime ASC,
+        createdAt DESC
+    `
+    )
+    .all();
+  return rows.map(mapConstraint);
+}
+
+function getActiveConstraintsForDate(dateKey = getLocalDateKey()) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `
+      SELECT * FROM constraints
+      WHERE event_date IS NULL OR event_date = '' OR event_date = ?
+      ORDER BY startTime ASC, createdAt DESC
+    `
+    )
+    .all(dateKey);
+  return rows.map(mapConstraint);
 }
 
 function createConstraint(constraint) {
@@ -209,28 +258,38 @@ function createConstraint(constraint) {
   const result = db
     .prepare(
       `
-      INSERT INTO constraints (label, startTime, endTime, notes)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO constraints (label, startTime, endTime, notes, source, external_id, calendar_id, event_date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `
     )
     .run(
       constraint.label,
       constraint.startTime || null,
       constraint.endTime || null,
-      constraint.notes || null
+      constraint.notes || null,
+      constraint.source || "manual",
+      constraint.externalId || null,
+      constraint.calendarId || null,
+      constraint.eventDate || null
     );
-  return db.prepare(`SELECT * FROM constraints WHERE id = ?`).get(Number(result.lastInsertRowid));
+  const row = db
+    .prepare(`SELECT * FROM constraints WHERE id = ?`)
+    .get(Number(result.lastInsertRowid));
+  return mapConstraint(row);
 }
 
 function updateConstraint(id, constraint) {
   const db = getDb();
+  const existing = db.prepare(`SELECT * FROM constraints WHERE id = ?`).get(id);
+  if (!existing) return null;
   db.prepare(
     `
     UPDATE constraints SET
       label = ?,
       startTime = ?,
       endTime = ?,
-      notes = ?
+      notes = ?,
+      event_date = ?
     WHERE id = ?
   `
   ).run(
@@ -238,14 +297,63 @@ function updateConstraint(id, constraint) {
     constraint.startTime || null,
     constraint.endTime || null,
     constraint.notes || null,
+    constraint.eventDate !== undefined ? constraint.eventDate || null : existing.event_date || null,
     id
   );
-  return db.prepare(`SELECT * FROM constraints WHERE id = ?`).get(id);
+  const row = db.prepare(`SELECT * FROM constraints WHERE id = ?`).get(id);
+  return row ? mapConstraint(row) : null;
 }
 
 function deleteConstraint(id) {
   const db = getDb();
   db.prepare(`DELETE FROM constraints WHERE id = ?`).run(id);
+}
+
+function replaceSyncedConstraints({ source, events = [] } = {}) {
+  const cleanSource = String(source || "").trim();
+  if (!cleanSource || cleanSource === "manual") {
+    throw new Error("A non-manual sync source is required.");
+  }
+
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    db.prepare(`DELETE FROM constraints WHERE source = ?`).run(cleanSource);
+    const insert = db.prepare(`
+      INSERT INTO constraints (label, startTime, endTime, notes, source, external_id, calendar_id, event_date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const ev of events) {
+      if (!ev || !ev.label || !ev.startTime || !ev.endTime) continue;
+      insert.run(
+        String(ev.label).trim().slice(0, 140),
+        ev.startTime,
+        ev.endTime,
+        ev.notes ? String(ev.notes).trim().slice(0, 240) : null,
+        cleanSource,
+        ev.externalId ? String(ev.externalId).slice(0, 200) : null,
+        ev.calendarId ? String(ev.calendarId).slice(0, 160) : null,
+        ev.eventDate || null
+      );
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+
+  return getConstraints();
+}
+
+function clearSyncedConstraints(source = null) {
+  const db = getDb();
+  if (source) {
+    db.prepare(`DELETE FROM constraints WHERE source = ?`).run(String(source));
+  } else {
+    db.prepare(`DELETE FROM constraints WHERE COALESCE(source, 'manual') != 'manual'`).run();
+  }
+  return getConstraints();
 }
 
 // ----------------------------
@@ -299,10 +407,14 @@ module.exports = {
   updateTaskStep,
   deleteTaskStep,
   reorderTaskSteps,
+  getLocalDateKey,
   getConstraints,
+  getActiveConstraintsForDate,
   createConstraint,
   updateConstraint,
   deleteConstraint,
+  replaceSyncedConstraints,
+  clearSyncedConstraints,
   getEnergyPreferences,
   saveEnergyPreferences,
 };

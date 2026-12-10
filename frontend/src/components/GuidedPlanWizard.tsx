@@ -1042,7 +1042,7 @@ export default function GuidedPlanWizard({
           <div className="space-y-2.5">
             {blocksDraft.map((b, idx) => (
               <div
-                key={`${idx}-${b.startTime}`}
+                key={`block-${idx}-${b.stepId ?? "draft"}`}
                 className={`${subCardClass} p-3.5 flex flex-col md:flex-row md:items-center gap-3`}
               >
                 <div className="flex items-center gap-2 shrink-0">

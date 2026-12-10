@@ -58,6 +58,44 @@ test("planningRepository and taskRepository manage goals, steps, constraints, an
     planningRepo.deleteConstraint(constraint.id);
     assert.strictEqual(planningRepo.getConstraints().length, 0);
 
+    // Synced calendar constraints reconcile without removing manual constraints and filter cleanly by local date
+    const todayKey = planningRepo.getLocalDateKey();
+    const futureDate = new Date();
+    futureDate.setDate(futureDate.getDate() + 3);
+    const futureKey = planningRepo.getLocalDateKey(futureDate);
+
+    planningRepo.createConstraint({
+      label: "Manual Gym",
+      startTime: "18:00",
+      endTime: "19:00",
+    });
+    planningRepo.replaceSyncedConstraints({
+      source: "gcal_oauth",
+      events: [
+        {
+          label: "Today Sync",
+          startTime: "11:00",
+          endTime: "11:30",
+          eventDate: todayKey,
+          externalId: "ev-today",
+        },
+        {
+          label: "Next Week Sync",
+          startTime: "09:00",
+          endTime: "10:00",
+          eventDate: futureKey,
+          externalId: "ev-future",
+        },
+      ],
+    });
+    assert.strictEqual(planningRepo.getConstraints().length, 3);
+    const activeToday = planningRepo.getActiveConstraintsForDate(todayKey);
+    assert.strictEqual(activeToday.length, 2);
+    assert.ok(activeToday.some((c) => c.label === "Manual Gym"));
+    assert.ok(activeToday.some((c) => c.label === "Today Sync"));
+    planningRepo.clearSyncedConstraints("gcal_oauth");
+    assert.strictEqual(planningRepo.getConstraints().length, 1);
+
     assert.strictEqual(planningRepo.getEnergyPreferences().length, 3);
     const savedEnergy = planningRepo.saveEnergyPreferences([
       { timeOfDay: "Morning", energyLevel: "High focus" },

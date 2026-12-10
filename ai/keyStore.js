@@ -13,6 +13,7 @@ try {
 }
 
 let inMemoryKey = null;
+let inMemoryCalendarSecrets = null;
 let cachedSettings = null;
 let envLoaded = false;
 
@@ -53,6 +54,10 @@ function getSettingsFilePath() {
   return path.join(getDataDir(), "liveos_settings.json");
 }
 
+function getCalendarSecretsFilePath() {
+  return path.join(getDataDir(), "calendar_secrets.enc");
+}
+
 function ensureDataDir() {
   const dir = getDataDir();
   if (!fs.existsSync(dir)) {
@@ -69,6 +74,19 @@ const DEFAULT_PERMISSIONS = {
   cloudTaskMatching: true,
   cloudWeeklySummary: true,
   cloudPlanning: true,
+  cloudCalendarSync: true,
+};
+
+const DEFAULT_CALENDAR_SYNC = {
+  provider: "none", // "none" | "google_oauth" | "ics_url" | "ics_file"
+  autoSyncEnabled: true,
+  syncIntervalMinutes: 15,
+  selectedCalendarIds: ["primary"],
+  lastSyncAt: null,
+  lastSyncStatus: "idle", // "idle" | "syncing" | "success" | "error"
+  lastSyncError: null,
+  lastSyncedCount: 0,
+  accountEmail: null,
 };
 
 function loadSettings() {
@@ -79,6 +97,7 @@ function loadSettings() {
     reasoningModel: "gemini-4-hydrogen",
     onboardingCompleted: false,
     permissions: { ...DEFAULT_PERMISSIONS },
+    calendarSync: { ...DEFAULT_CALENDAR_SYNC },
   };
   try {
     const file = getSettingsFilePath();
@@ -90,6 +109,10 @@ function loadSettings() {
         permissions: {
           ...DEFAULT_PERMISSIONS,
           ...(parsed.permissions || {}),
+        },
+        calendarSync: {
+          ...DEFAULT_CALENDAR_SYNC,
+          ...(parsed.calendarSync || {}),
         },
       };
       return cachedSettings;
@@ -111,6 +134,11 @@ function saveSettings(partial = {}) {
       ...DEFAULT_PERMISSIONS,
       ...(prev.permissions || {}),
       ...(partial.permissions || {}),
+    },
+    calendarSync: {
+      ...DEFAULT_CALENDAR_SYNC,
+      ...(prev.calendarSync || {}),
+      ...(partial.calendarSync || {}),
     },
   };
   cachedSettings = next;
@@ -199,6 +227,75 @@ function getKeyStatus() {
   };
 }
 
+function loadCalendarSecrets() {
+  if (inMemoryCalendarSecrets) {
+    return { ...inMemoryCalendarSecrets };
+  }
+  const file = getCalendarSecretsFilePath();
+  if (isEncryptionAvailable() && fs.existsSync(file)) {
+    try {
+      const buffer = fs.readFileSync(file);
+      const decrypted = safeStorage.decryptString(buffer);
+      const parsed = JSON.parse(decrypted);
+      if (parsed && typeof parsed === "object") {
+        return parsed;
+      }
+    } catch (err) {
+      console.error("Failed to decrypt stored calendar credentials:", err.message);
+    }
+  }
+  return {};
+}
+
+function saveCalendarSecrets(partial = {}) {
+  const prev = loadCalendarSecrets();
+  const next = { ...prev, ...partial };
+  for (const key of Object.keys(next)) {
+    if (next[key] === null || next[key] === undefined) {
+      delete next[key];
+    }
+  }
+
+  if (Object.keys(next).length === 0) {
+    clearCalendarSecrets();
+    return { persisted: true, data: {} };
+  }
+
+  if (isEncryptionAvailable()) {
+    ensureDataDir();
+    const encrypted = safeStorage.encryptString(JSON.stringify(next));
+    fs.writeFileSync(getCalendarSecretsFilePath(), encrypted);
+    inMemoryCalendarSecrets = null;
+    return { persisted: true, data: next };
+  }
+
+  inMemoryCalendarSecrets = next;
+  return { persisted: false, data: next };
+}
+
+function clearCalendarSecrets() {
+  inMemoryCalendarSecrets = null;
+  const file = getCalendarSecretsFilePath();
+  if (fs.existsSync(file)) {
+    fs.unlinkSync(file);
+  }
+}
+
+function getGoogleCalendarClientConfig() {
+  loadEnvIfPresent();
+  const secrets = loadCalendarSecrets();
+  const envClientId = String(process.env.GOOGLE_CALENDAR_CLIENT_ID || "").trim();
+  const envClientSecret = String(process.env.GOOGLE_CALENDAR_CLIENT_SECRET || "").trim();
+  const storedClientId = String(secrets?.oauthClient?.clientId || "").trim();
+  const storedClientSecret = String(secrets?.oauthClient?.clientSecret || "").trim();
+
+  return {
+    clientId: storedClientId || envClientId || "",
+    clientSecret: storedClientSecret || envClientSecret || "",
+    source: storedClientId ? "safeStorage" : envClientId ? "env" : "none",
+  };
+}
+
 module.exports = {
   getApiKey,
   setApiKey,
@@ -206,4 +303,8 @@ module.exports = {
   getKeyStatus,
   loadSettings,
   saveSettings,
+  loadCalendarSecrets,
+  saveCalendarSecrets,
+  clearCalendarSecrets,
+  getGoogleCalendarClientConfig,
 };

@@ -217,13 +217,17 @@ function runMigrations(db) {
     );
   `);
 
-  // Safe migrations for any pre-existing sessions tables
+  // Safe migrations for any pre-existing sessions and constraints tables
   ensureColumn(db, "sessions", "domain", "TEXT");
   ensureColumn(db, "sessions", "confidence", "REAL DEFAULT 1.0");
   ensureColumn(db, "sessions", "rationale", "TEXT");
   ensureColumn(db, "sessions", "classificationSource", "TEXT");
   ensureColumn(db, "sessions", "task_id", "INTEGER");
   ensureColumn(db, "sessions", "work_block_id", "INTEGER");
+  ensureColumn(db, "constraints", "source", "TEXT DEFAULT 'manual'");
+  ensureColumn(db, "constraints", "external_id", "TEXT");
+  ensureColumn(db, "constraints", "calendar_id", "TEXT");
+  ensureColumn(db, "constraints", "event_date", "TEXT");
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_sessions_start_time ON sessions(startTime);
@@ -236,6 +240,8 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status);
     CREATE INDEX IF NOT EXISTS idx_plan_blocks_plan_id ON plan_blocks(plan_id);
     CREATE INDEX IF NOT EXISTS idx_focus_saves_created_at ON focus_saves(created_at);
+    CREATE INDEX IF NOT EXISTS idx_constraints_source ON constraints(source);
+    CREATE INDEX IF NOT EXISTS idx_constraints_event_date ON constraints(event_date);
   `);
 }
 

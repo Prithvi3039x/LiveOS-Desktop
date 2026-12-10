@@ -17,7 +17,15 @@ test("localPlanner generates constraint-safe day plans, feasibility checks, repl
   assert.ok(clarification.questions.length >= 2);
   assert.ok(clarification.suggestedSteps.length >= 3);
 
-  const constraints = [{ label: "Standup", startTime: "10:00", endTime: "11:00" }];
+  const todayKey = localPlanner.getLocalDateKey();
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowKey = localPlanner.getLocalDateKey(tomorrow);
+
+  const constraints = [
+    { label: "Standup", startTime: "10:00", endTime: "11:00", eventDate: todayKey },
+    { label: "Future All Day", startTime: "08:00", endTime: "20:00", eventDate: tomorrowKey },
+  ];
   const energy = [
     { timeOfDay: "Morning", energyLevel: "High focus" },
     { timeOfDay: "Afternoon", energyLevel: "Medium" },

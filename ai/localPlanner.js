@@ -1,3 +1,18 @@
+function getLocalDateKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function filterConstraintsForDate(constraints = [], dateKey = getLocalDateKey()) {
+  return (constraints || []).filter((c) => {
+    const eventDate = c?.eventDate ?? c?.event_date ?? null;
+    return !eventDate || eventDate === dateKey;
+  });
+}
+
 function formatMinutesToHHMM(totalMinutes) {
   const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
   const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
@@ -88,7 +103,7 @@ function buildLocalDayPlan({
   }
 
   const blocked = [];
-  for (const c of constraints || []) {
+  for (const c of filterConstraintsForDate(constraints)) {
     const start = parseTimeToMinutes(c.startTime);
     const end = parseTimeToMinutes(c.endTime);
     if (start !== null && end !== null && end > start) {
@@ -256,7 +271,7 @@ function computeGoalFeasibility({
   const totalDayWindowMins = dayEndMin - dayStartMin; // 840m (14h)
 
   const constraintIntervals = [];
-  for (const c of constraints || []) {
+  for (const c of filterConstraintsForDate(constraints)) {
     const s = parseTimeToMinutes(c.startTime);
     const e = parseTimeToMinutes(c.endTime);
     if (s !== null && e !== null && e > s) {
@@ -530,7 +545,7 @@ function buildLocalGoalClarification(goalDraft = {}) {
 
 function buildBlockedRanges(constraints = [], extraLockedBlocks = []) {
   const ranges = [];
-  for (const c of constraints || []) {
+  for (const c of filterConstraintsForDate(constraints)) {
     const start = parseTimeToMinutes(c.startTime);
     const end = parseTimeToMinutes(c.endTime);
     if (start !== null && end !== null && end > start) {
@@ -758,6 +773,8 @@ function buildLocalStepGuidance({ task = {}, step = {}, blocker = "" } = {}) {
 }
 
 module.exports = {
+  getLocalDateKey,
+  filterConstraintsForDate,
   formatMinutesToHHMM,
   parseTimeToMinutes,
   parseEstimatedMinutesFromTitle,

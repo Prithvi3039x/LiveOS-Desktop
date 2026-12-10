@@ -639,11 +639,14 @@ async function generateDayPlanWithGemini({
       preferredWorkSession: t.preferredWorkSession,
       context: t.context,
     })),
-    constraints: constraints.slice(0, 12).map((c) => ({
-      label: String(c.label).slice(0, 60),
-      startTime: c.startTime,
-      endTime: c.endTime,
-    })),
+    constraints: localPlanner
+      .filterConstraintsForDate(constraints)
+      .slice(0, 12)
+      .map((c) => ({
+        label: cleanText(c.label || "").cleaned.slice(0, 60),
+        startTime: c.startTime,
+        endTime: c.endTime,
+      })),
     energyPreferences,
   };
 
@@ -847,11 +850,14 @@ async function generateGuidedPlanWithGemini({
         s.estimatedMinutes ??
         localPlanner.parseEstimatedMinutesFromTitle(s.title, task.preferredWorkSession || 45),
     })),
-    constraints: (constraints || []).slice(0, 12).map((c) => ({
-      label: cleanText(c.label || "").cleaned.slice(0, 60),
-      startTime: c.startTime,
-      endTime: c.endTime,
-    })),
+    constraints: localPlanner
+      .filterConstraintsForDate(constraints)
+      .slice(0, 12)
+      .map((c) => ({
+        label: cleanText(c.label || "").cleaned.slice(0, 60),
+        startTime: c.startTime,
+        endTime: c.endTime,
+      })),
     energyPreferences,
     recentDailyProductiveHours: analyticsSummary?.recentDailyProductiveHours ?? null,
   };
@@ -937,11 +943,14 @@ async function replanRemainingWithGemini({
       startTime: b.startTime ?? b.start_time,
       endTime: b.endTime ?? b.end_time,
     })),
-    constraints: (constraints || []).slice(0, 12).map((c) => ({
-      label: cleanText(c.label || "").cleaned.slice(0, 60),
-      startTime: c.startTime,
-      endTime: c.endTime,
-    })),
+    constraints: localPlanner
+      .filterConstraintsForDate(constraints)
+      .slice(0, 12)
+      .map((c) => ({
+        label: cleanText(c.label || "").cleaned.slice(0, 60),
+        startTime: c.startTime,
+        endTime: c.endTime,
+      })),
     energyPreferences,
   };
 

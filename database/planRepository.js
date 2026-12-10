@@ -27,6 +27,46 @@ function normalizeBlockStatus(raw) {
   return VALID_BLOCK_STATUSES.has(s) ? s : "pending";
 }
 
+function parseTimeToMinutes(raw) {
+  if (typeof raw !== "string") return null;
+  const match = raw.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+function formatMinutesToHHMM(totalMinutes) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
+  const mm = String(clamped % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function resolveBlockTimeWindow(startRaw, endRaw, prevEndMin = null) {
+  let startMin = parseTimeToMinutes(startRaw);
+  let endMin = parseTimeToMinutes(endRaw);
+
+  if (startMin === null) {
+    if (endMin !== null) {
+      startMin = prevEndMin !== null && prevEndMin < endMin ? prevEndMin : Math.max(0, endMin - 30);
+    } else {
+      startMin = prevEndMin !== null ? Math.min(23 * 60 + 30, prevEndMin) : 9 * 60;
+    }
+  }
+
+  if (endMin === null || endMin <= startMin) {
+    endMin = Math.min(23 * 60 + 59, startMin + 30);
+  }
+
+  return {
+    startTime: formatMinutesToHHMM(startMin),
+    endTime: formatMinutesToHHMM(endMin),
+    endMin,
+  };
+}
+
 function resolveExistingTaskId(db, candidateId) {
   if (candidateId === null || candidateId === undefined || candidateId === "") {
     return null;
@@ -88,7 +128,17 @@ function getBlocksForPlan(db, planId) {
     `
     )
     .all(planId);
-  return rows.map(mapPlanBlock);
+  let prevEndMin = null;
+  return rows.map((row) => {
+    const mapped = mapPlanBlock(row);
+    const resolved = resolveBlockTimeWindow(mapped.startTime, mapped.endTime, prevEndMin);
+    prevEndMin = resolved.endMin;
+    return {
+      ...mapped,
+      startTime: resolved.startTime,
+      endTime: resolved.endTime,
+    };
+  });
 }
 
 function mapPlan(db, row) {
@@ -190,6 +240,7 @@ function insertBlocks(db, planId, defaultTaskId, blocks = [], startOrder = 0) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  let prevEndMin = null;
   blocks.forEach((b, idx) => {
     const rawTaskId =
       b.taskId !== undefined ? b.taskId : b.task_id !== undefined ? b.task_id : defaultTaskId;
@@ -200,8 +251,12 @@ function insertBlocks(db, planId, defaultTaskId, blocks = [], startOrder = 0) {
       String(b.title || "Focus block")
         .trim()
         .slice(0, 180) || "Focus block";
-    const startTime = String(b.startTime ?? b.start_time ?? "09:00").trim();
-    const endTime = String(b.endTime ?? b.end_time ?? "10:00").trim();
+    const resolvedWindow = resolveBlockTimeWindow(
+      String(b.startTime ?? b.start_time ?? ""),
+      String(b.endTime ?? b.end_time ?? ""),
+      prevEndMin
+    );
+    prevEndMin = resolvedWindow.endMin;
     const energyMatch = b.energyMatch ?? b.energy_match ?? null;
     const reason = b.reason ?? null;
     const status = normalizeBlockStatus(b.status);
@@ -216,8 +271,8 @@ function insertBlocks(db, planId, defaultTaskId, blocks = [], startOrder = 0) {
       validTaskId,
       validStepId,
       title,
-      startTime,
-      endTime,
+      resolvedWindow.startTime,
+      resolvedWindow.endTime,
       energyMatch ? String(energyMatch).slice(0, 120) : null,
       reason ? String(reason).slice(0, 240) : null,
       status,
@@ -358,14 +413,33 @@ function updatePlanBlock(blockId, updates = {}) {
           .trim()
           .slice(0, 180)
       : existing.title;
-  const nextStart =
+  const candidateStart =
     updates.startTime !== undefined || updates.start_time !== undefined
-      ? String(updates.startTime ?? updates.start_time).trim()
+      ? String(updates.startTime ?? updates.start_time ?? "").trim()
       : existing.start_time;
-  const nextEnd =
+  const candidateEnd =
     updates.endTime !== undefined || updates.end_time !== undefined
-      ? String(updates.endTime ?? updates.end_time).trim()
+      ? String(updates.endTime ?? updates.end_time ?? "").trim()
       : existing.end_time;
+  const prevRow = db
+    .prepare(
+      `
+      SELECT end_time FROM plan_blocks
+      WHERE plan_id = ?
+        AND (block_order < ? OR (block_order = ? AND id < ?))
+      ORDER BY block_order DESC, id DESC
+      LIMIT 1
+    `
+    )
+    .get(existing.plan_id, existing.block_order, existing.block_order, id);
+  const prevEndMin = prevRow ? parseTimeToMinutes(prevRow.end_time) : null;
+  const resolvedWindow = resolveBlockTimeWindow(
+    parseTimeToMinutes(candidateStart) !== null ? candidateStart : existing.start_time,
+    parseTimeToMinutes(candidateEnd) !== null ? candidateEnd : existing.end_time,
+    prevEndMin
+  );
+  const nextStart = resolvedWindow.startTime;
+  const nextEnd = resolvedWindow.endTime;
   const nextEnergy =
     updates.energyMatch !== undefined || updates.energy_match !== undefined
       ? (updates.energyMatch ?? updates.energy_match ?? null)

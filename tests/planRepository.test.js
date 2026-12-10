@@ -76,3 +76,40 @@ test("planRepository persists plans, syncs completed steps, tracks block seconds
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("planRepository repairs missing or empty startTime on write and read", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "liveos-plan-start-"));
+  try {
+    const db = initDatabase(path.join(tmpDir, "test.db"));
+    const task = planningRepo.createTask({ title: "Fix blank step times" });
+
+    const saved = planRepo.savePlan({
+      taskId: task.id,
+      summary: "Edge-case times",
+      source: "local",
+      blocks: [
+        { taskId: task.id, title: "Step 1", startTime: "19:00", endTime: "19:20" },
+        { taskId: task.id, title: "Step 2", startTime: "", endTime: "19:25" },
+        { taskId: task.id, title: "Step 3", startTime: "", endTime: "" },
+      ],
+    });
+
+    assert.strictEqual(saved.blocks[0].startTime, "19:00");
+    assert.strictEqual(saved.blocks[1].startTime, "19:20");
+    assert.strictEqual(saved.blocks[1].endTime, "19:25");
+    assert.strictEqual(saved.blocks[2].startTime, "19:25");
+    assert.strictEqual(saved.blocks[2].endTime, "19:55");
+
+    // Simulate an existing legacy SQLite row with empty start_time
+    db.prepare(`UPDATE plan_blocks SET start_time = '' WHERE id = ?`).run(saved.blocks[1].id);
+    const repaired = planRepo.getActivePlan();
+    assert.strictEqual(repaired.blocks[1].startTime, "19:20");
+
+    // Empty startTime update should keep a valid HH:MM value
+    const afterBlankEdit = planRepo.updatePlanBlock(saved.blocks[1].id, { startTime: "" });
+    assert.strictEqual(afterBlankEdit.blocks[1].startTime, "19:20");
+  } finally {
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

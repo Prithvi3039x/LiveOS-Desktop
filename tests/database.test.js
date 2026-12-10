@@ -48,6 +48,8 @@ test("initDatabase creates schema tables, indexes, and is idempotent", () => {
     assert.ok(indexes.includes("idx_sessions_start_time"));
     assert.ok(indexes.includes("idx_plan_blocks_plan_id"));
     assert.ok(indexes.includes("idx_focus_saves_created_at"));
+    assert.ok(indexes.includes("idx_constraints_source"));
+    assert.ok(indexes.includes("idx_constraints_event_date"));
 
     // Calling initDatabase again returns existing connection cleanly
     assert.strictEqual(initDatabase(dbPath), db);
