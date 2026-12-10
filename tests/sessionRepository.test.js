@@ -84,3 +84,82 @@ test("sessionRepository saves checkpoints, computes analytics, and persists corr
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("sessionRepository aggregates Goal effort from both sessions and guided plan blocks", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "liveos-effort-agg-"));
+  try {
+    initDatabase(path.join(tmpDir, "test.db"));
+    const planningRepo = require("../database/planningRepository");
+    const planRepo = require("../database/planRepository");
+
+    const task = planningRepo.createTask({ title: "Add a new feature" });
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    yesterday.setHours(10, 0, 0, 0);
+
+    // 1) Yesterday session linked directly to task (600s)
+    sessionRepo.saveSession({
+      app: "VS Code",
+      title: "yesterday work",
+      domain: "",
+      category: "development",
+      confidence: 1,
+      rationale: "Rule",
+      classificationSource: "rule",
+      startTime: yesterday.toISOString(),
+      endTime: new Date(yesterday.getTime() + 600_000).toISOString(),
+      duration: 600,
+      task_id: task.id,
+    });
+
+    // 2) Today Guided Plan blocks tracked 385s + 99s = 484s without matching sessions yet
+    const plan = planRepo.savePlan({
+      taskId: task.id,
+      summary: "Today guided execution",
+      source: "local",
+      blocks: [
+        {
+          taskId: task.id,
+          title: "Step 1",
+          startTime: "19:00",
+          endTime: "19:20",
+          actualSeconds: 385,
+        },
+        {
+          taskId: null, // Inherits task via plans.task_id
+          title: "Step 2",
+          startTime: "19:20",
+          endTime: "19:25",
+          actualSeconds: 99,
+        },
+      ],
+    });
+    assert.ok(plan.id > 0);
+
+    let totals = sessionRepo.getTaskTrackedSeconds();
+    assert.strictEqual(totals[task.id], 600 + 484);
+
+    // 3) Same-day matched session larger than plan block deduplicates today's bucket via max
+    const today = new Date();
+    today.setHours(19, 0, 0, 0);
+    sessionRepo.saveSession({
+      app: "VS Code",
+      title: "today matched",
+      domain: "",
+      category: "development",
+      confidence: 1,
+      rationale: "Rule",
+      classificationSource: "rule",
+      startTime: today.toISOString(),
+      endTime: new Date(today.getTime() + 700_000).toISOString(),
+      duration: 700,
+      task_id: task.id,
+    });
+
+    totals = sessionRepo.getTaskTrackedSeconds();
+    assert.strictEqual(totals[task.id], 600 + 700);
+  } finally {
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

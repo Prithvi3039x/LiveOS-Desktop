@@ -583,6 +583,18 @@ function applyFocusGuardEvaluation({
       lastDistractingWindowId = windowId;
     }
   }
+  if (evaluation.onTaskDeltaSeconds > 0 && evaluation.state.activeTask?.id) {
+    if (currentSession && !currentSession.sensitive && !currentSession.task_id) {
+      currentSession.task_id = evaluation.state.activeTask.id;
+      if (currentSession.dbId) {
+        try {
+          sessionRepository.assignTask(currentSession.dbId, currentSession.task_id);
+        } catch (err) {
+          console.warn("Failed to link session to active goal:", err.message);
+        }
+      }
+    }
+  }
   if (evaluation.onTaskDeltaSeconds > 0 && evaluation.state.activePlanBlock?.id) {
     try {
       planRepository.incrementBlockSeconds(

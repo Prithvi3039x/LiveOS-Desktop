@@ -93,22 +93,79 @@ function getSessionsSince(isoTimestamp) {
     .all(isoTimestamp);
 }
 
+function toLocalDateKey(isoOrDate) {
+  const d = isoOrDate ? new Date(isoOrDate) : new Date();
+  if (Number.isNaN(d.getTime())) return "unknown";
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function getTaskTrackedSeconds() {
   const db = getDb();
-  const rows = db
+  const sessionRows = db
     .prepare(
       `
-      SELECT task_id AS taskId, COALESCE(SUM(duration), 0) AS totalSeconds
+      SELECT task_id AS taskId, startTime, duration
       FROM sessions
-      WHERE task_id IS NOT NULL AND task_id > 0
-      GROUP BY task_id
+      WHERE task_id IS NOT NULL AND task_id > 0 AND COALESCE(duration, 0) > 0
     `
     )
     .all();
 
+  const perTaskDate = new Map();
+  const ensureTaskEntry = (taskId) => {
+    let dateMap = perTaskDate.get(taskId);
+    if (!dateMap) {
+      dateMap = new Map();
+      perTaskDate.set(taskId, dateMap);
+    }
+    return dateMap;
+  };
+
+  for (const row of sessionRows) {
+    const taskId = Number(row.taskId);
+    const dateKey = toLocalDateKey(row.startTime);
+    const dateMap = ensureTaskEntry(taskId);
+    const bucket = dateMap.get(dateKey) || { sessionSecs: 0, planSecs: 0 };
+    bucket.sessionSecs += Math.max(0, Number(row.duration || 0));
+    dateMap.set(dateKey, bucket);
+  }
+
+  const planRows = db
+    .prepare(
+      `
+      SELECT
+        COALESCE(pb.task_id, p.task_id) AS taskId,
+        COALESCE(p.plan_date, 'unknown') AS planDate,
+        COALESCE(SUM(pb.actual_seconds), 0) AS totalSeconds
+      FROM plan_blocks pb
+      LEFT JOIN plans p ON pb.plan_id = p.id
+      WHERE COALESCE(pb.task_id, p.task_id) IS NOT NULL
+        AND COALESCE(pb.task_id, p.task_id) > 0
+        AND COALESCE(pb.actual_seconds, 0) > 0
+      GROUP BY COALESCE(pb.task_id, p.task_id), COALESCE(p.plan_date, 'unknown')
+    `
+    )
+    .all();
+
+  for (const row of planRows) {
+    const taskId = Number(row.taskId);
+    const dateKey = String(row.planDate || "unknown");
+    const dateMap = ensureTaskEntry(taskId);
+    const bucket = dateMap.get(dateKey) || { sessionSecs: 0, planSecs: 0 };
+    bucket.planSecs += Math.max(0, Number(row.totalSeconds || 0));
+    dateMap.set(dateKey, bucket);
+  }
+
   const map = {};
-  for (const row of rows) {
-    map[row.taskId] = Number(row.totalSeconds || 0);
+  for (const [taskId, dateMap] of perTaskDate.entries()) {
+    let total = 0;
+    for (const bucket of dateMap.values()) {
+      total += Math.max(bucket.sessionSecs, bucket.planSecs);
+    }
+    map[taskId] = Math.round(total);
   }
   return map;
 }

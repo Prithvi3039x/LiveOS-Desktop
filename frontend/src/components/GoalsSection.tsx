@@ -87,14 +87,40 @@ export default function GoalsSection() {
       setFocusState(data.focusState);
       setStepStats(data.stepStats);
     });
-    const unsubscribe = window.liveOS.onFocusGuardUpdate((state) => {
+    const refreshTracked = () => {
+      window.liveOS.getTaskTrackedSeconds().then((seconds) => {
+        if (active) setTrackedByTask(seconds);
+      });
+    };
+    const unsubscribeFocus = window.liveOS.onFocusGuardUpdate((state) => {
+      if (!active) return;
       setFocusState(state);
+      refreshTracked();
+    });
+    const unsubscribePlan = window.liveOS.onActivePlanUpdate?.(() => {
+      refreshTracked();
     });
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribeFocus();
+      unsubscribePlan?.();
     };
   }, []);
+
+  const isFocusRunning = Boolean(focusState?.activeTask);
+  useEffect(() => {
+    if (!isFocusRunning) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      window.liveOS.getTaskTrackedSeconds().then((seconds) => {
+        if (active) setTrackedByTask(seconds);
+      });
+    }, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isFocusRunning]);
 
   function updateField<K extends keyof TaskInput>(key: K, value: TaskInput[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
