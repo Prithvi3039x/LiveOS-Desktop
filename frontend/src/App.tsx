@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { KeyStatus } from "./types/liveOS";
+import type { KeyStatus, StepCheckInPrompt } from "./types/liveOS";
 import ActivityPanel from "./components/ActivityPanel";
 import ConstraintsSection from "./components/ConstraintsSection";
 import ContextSection from "./components/ContextSection";
@@ -12,24 +12,35 @@ import GoalsSection from "./components/GoalsSection";
 import OnboardingFlow from "./components/OnboardingFlow";
 import PlannerSection from "./components/PlannerSection";
 import Sidebar, { type Section } from "./components/Sidebar";
+import StepCheckInModal from "./components/StepCheckInModal";
 import TaskBreakdownSection from "./components/TaskBreakdownSection";
 import TopBar from "./components/TopBar";
 
 function MainAppShell() {
   const [section, setSection] = useState<Section>("activity");
   const [bootStatus, setBootStatus] = useState<KeyStatus | null>(null);
+  const [stepCheckIn, setStepCheckIn] = useState<StepCheckInPrompt | null>(
+    null
+  );
 
   useEffect(() => {
     let active = true;
     window.liveOS.getKeyStatus().then((status) => {
       if (active) setBootStatus(status);
     });
+    window.liveOS.getStepCheckIn?.().then((prompt) => {
+      if (active && prompt) setStepCheckIn(prompt);
+    });
     const unsubscribe = window.liveOS.onKeyStatusUpdate?.((status) => {
       if (active) setBootStatus(status);
+    });
+    const unsubCheckIn = window.liveOS.onStepCheckInPrompt?.((prompt) => {
+      if (active) setStepCheckIn(prompt);
     });
     return () => {
       active = false;
       unsubscribe?.();
+      unsubCheckIn?.();
     };
   }, []);
 
@@ -119,6 +130,10 @@ function MainAppShell() {
           </div>
         </main>
       </div>
+      <StepCheckInModal
+        prompt={stepCheckIn}
+        onResolved={() => setStepCheckIn(null)}
+      />
     </div>
   );
 }

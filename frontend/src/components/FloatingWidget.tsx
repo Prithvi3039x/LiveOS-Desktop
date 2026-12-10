@@ -5,6 +5,7 @@ import type {
   FocusGuardState,
   FocusSaveStats,
   KeyStatus,
+  StepCheckInPrompt,
 } from "../types/liveOS";
 import { formatDuration } from "../utils/formatTime";
 import {
@@ -28,6 +29,9 @@ export default function FloatingWidget() {
     savesTotal: 0,
   });
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null);
+  const [stepCheckIn, setStepCheckIn] = useState<StepCheckInPrompt | null>(
+    null
+  );
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -58,12 +62,14 @@ export default function FloatingWidget() {
         typeof window.liveOS.getFocusStats === "function"
           ? window.liveOS.getFocusStats()
           : Promise.resolve({ savesToday: 0, savesTotal: 0 }),
-      ]).then(([focus, data, status, stats]) => {
+        window.liveOS.getStepCheckIn?.() ?? Promise.resolve(null),
+      ]).then(([focus, data, status, stats, prompt]) => {
         if (!active) return;
         setFocusState(focus);
         setAnalytics(data);
         setKeyStatus(status);
         setFocusStats(stats);
+        setStepCheckIn(prompt);
       });
     };
 
@@ -97,6 +103,9 @@ export default function FloatingWidget() {
     const unsubExpanded = window.liveOS.onWidgetExpandedChanged?.((next) => {
       setExpanded(Boolean(next));
     });
+    const unsubCheckIn = window.liveOS.onStepCheckInPrompt?.((prompt) => {
+      setStepCheckIn(prompt);
+    });
     const syncExpandedFromWindow = () => {
       if (window.innerWidth > 0) {
         setExpanded(window.innerWidth > 120);
@@ -112,6 +121,7 @@ export default function FloatingWidget() {
       unsubFocus();
       unsubStatus?.();
       unsubExpanded?.();
+      unsubCheckIn?.();
       window.removeEventListener("resize", syncExpandedFromWindow);
       clearInterval(timer);
     };
@@ -298,7 +308,7 @@ export default function FloatingWidget() {
                 : "0 6px 20px rgba(0, 0, 0, 0.6)",
           }}
           className={`w-14 h-14 rounded-2xl border-2 bg-[#10151C]/95 flex flex-col items-center justify-center gap-1 cursor-grab active:cursor-grabbing hover:brightness-110 transition-colors ${
-            isSocialDistraction ? "liveos-orb-alert-pulse" : ""
+            isSocialDistraction || stepCheckIn ? "liveos-orb-alert-pulse" : ""
           }`}
         >
           <LogoIcon
@@ -365,6 +375,74 @@ export default function FloatingWidget() {
             ×
           </button>
         </header>
+
+        {/* Step Time Check-In Prompt */}
+        {stepCheckIn && !isSocialDistraction && (
+          <div className="rounded-lg border border-[#58A6FF]/55 bg-[#111E2E] px-2.5 py-2 space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#58A6FF]">
+                STEP TIME REACHED
+              </span>
+              <span className="text-[11px] font-mono text-[#8B949E]">
+                {stepCheckIn.endTime}
+              </span>
+            </div>
+            <p className="text-xs text-[#E6EDF3] truncate">
+              Completed{" "}
+              <span className="font-semibold">{stepCheckIn.stepTitle}</span>?
+            </p>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                data-no-drag="true"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    await window.liveOS.completeStepCheckIn?.(
+                      stepCheckIn.blockId
+                    );
+                    setStepCheckIn(null);
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className={`${buttonPrimary} py-1 px-2 text-[11px] flex-1 cursor-pointer disabled:opacity-60`}
+              >
+                Yes, Next
+              </button>
+              <button
+                type="button"
+                data-no-drag="true"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    await window.liveOS.extendStepCheckIn?.(
+                      stepCheckIn.blockId,
+                      10
+                    );
+                    setStepCheckIn(null);
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className={`${buttonSecondary} py-1 px-2 text-[11px] cursor-pointer disabled:opacity-60`}
+              >
+                +10m
+              </button>
+              <button
+                type="button"
+                data-no-drag="true"
+                disabled={actionBusy}
+                onClick={() => window.liveOS.openMainApp?.()}
+                className={`${buttonSecondary} py-1 px-2 text-[11px] cursor-pointer disabled:opacity-60`}
+              >
+                Extend
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Tier 2 Red Social / Distraction Prompt */}
         {isSocialDistraction && focusState?.activeTask && (
