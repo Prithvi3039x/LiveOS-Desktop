@@ -39,6 +39,7 @@ const focusGuard = require("./ai/focusGuard");
 const keyStore = require("./ai/keyStore");
 const geminiGateway = require("./ai/geminiGateway");
 const planningCoach = require("./ai/planningCoach");
+const stepCheckInService = require("./ai/stepCheckInService");
 const calendarSyncService = require("./ai/calendarSyncService");
 
 const POLL_INTERVAL_MS = 3000;
@@ -289,11 +290,18 @@ function startFocusSessionForTask(taskId, thresholdSeconds, options) {
       const matchingBlock = updatedPlan.blocks.find(
         (b) => b.id === Number(resolvedOptions.planBlockId)
       );
-      if (matchingBlock && !resolvedOptions.stepTitle) {
-        resolvedOptions.stepTitle = matchingBlock.stepTitle || matchingBlock.title;
+      if (matchingBlock) {
+        if (!resolvedOptions.stepTitle) {
+          resolvedOptions.stepTitle = matchingBlock.stepTitle || matchingBlock.title;
+        }
+        stepCheckInService.armBlock(matchingBlock);
       }
       emitToRenderer("active-plan-updated", updatedPlan);
+      emitToRenderer("step-checkin-prompt", null);
     }
+  } else {
+    stepCheckInService.reset();
+    emitToRenderer("step-checkin-prompt", null);
   }
   lastDistractingWindowId = null;
   const state = focusGuard.startFocus(task, thresholdSeconds, resolvedOptions);
@@ -304,6 +312,8 @@ function startFocusSessionForTask(taskId, thresholdSeconds, options) {
 function stopActiveFocusSession() {
   const prevBlockId = focusGuard.getState().activePlanBlock?.id;
   lastDistractingWindowId = null;
+  stepCheckInService.reset();
+  emitToRenderer("step-checkin-prompt", null);
   const state = focusGuard.stopFocus();
   if (prevBlockId) {
     const existingBlock = planRepository.getPlanBlock(prevBlockId);
@@ -658,6 +668,66 @@ function applyFocusGuardEvaluation({
       toast.show();
     } catch (err) {
       console.warn("Desktop notification skipped:", err.message);
+    }
+  }
+
+  evaluateAndNotifyStepCheckIn(settings);
+}
+
+function evaluateAndNotifyStepCheckIn(settings = keyStore.loadSettings()) {
+  const activeBlockId = focusGuard.getState().activePlanBlock?.id;
+  if (!activeBlockId) {
+    const idleResult = stepCheckInService.evaluate({ block: null });
+    if (idleResult.changed) emitToRenderer("step-checkin-prompt", null);
+    return;
+  }
+
+  const block = planRepository.getPlanBlock(activeBlockId);
+  const checkInResult = stepCheckInService.evaluate({ block });
+  if (checkInResult.changed) {
+    emitToRenderer("step-checkin-prompt", checkInResult.checkIn);
+  }
+
+  if (checkInResult.shouldNotify && checkInResult.checkIn) {
+    const widgetAllowed =
+      Boolean(settings.onboardingCompleted) && settings.permissions?.floatingWidget !== false;
+    if (widgetAllowed) {
+      if (widgetWin && !widgetWin.isDestroyed()) {
+        if (!widgetExpanded) {
+          setWidgetExpandedState(true);
+          widgetAutoExpandedByGuard = true;
+        }
+      } else {
+        createWidgetWindow()
+          .then(() => {
+            if (stepCheckInService.getActiveCheckIn() && !widgetExpanded) {
+              setWidgetExpandedState(true);
+              widgetAutoExpandedByGuard = true;
+            }
+          })
+          .catch((err) => console.warn("Floating widget step alert skipped:", err.message));
+      }
+    }
+
+    const notificationsAllowed = settings.permissions?.focusNotifications !== false;
+    if (notificationsAllowed && Notification.isSupported()) {
+      try {
+        const prompt = checkInResult.checkIn;
+        const toast = new Notification({
+          title: "Step time reached — Have you completed this?",
+          body: `"${prompt.stepTitle}" (${prompt.startTime} – ${prompt.endTime})`,
+        });
+        toast.on("click", () => {
+          showMainWindow()
+            .then(() => {
+              emitToRenderer("step-checkin-prompt", stepCheckInService.getActiveCheckIn());
+            })
+            .catch((err) => console.warn("Notification click open failed:", err.message));
+        });
+        toast.show();
+      } catch (err) {
+        console.warn("Step check-in notification skipped:", err.message);
+      }
     }
   }
 }
@@ -1638,6 +1708,97 @@ function registerIpcHandlers() {
       throw new Error("Invalid step guidance request.");
     }
     return planningCoach.getStepGuidance(payload);
+  });
+
+  ipcMain.handle("get-step-checkin", (event) => {
+    assertTrustedIpcSender(event);
+    return stepCheckInService.getActiveCheckIn();
+  });
+
+  ipcMain.handle("complete-step-checkin", (event, blockId) => {
+    assertTrustedIpcSender(event);
+    const numericId = Number(blockId);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      throw new Error("Valid plan block ID is required.");
+    }
+
+    const prevState = focusGuard.getState();
+    const threshold = Math.max(15, Number(prevState.thresholdSeconds || 90));
+    stepCheckInService.reset();
+    emitToRenderer("step-checkin-prompt", null);
+
+    const updatedPlan = planRepository.updatePlanBlock(numericId, { status: "completed" });
+    if (!updatedPlan) {
+      throw new Error("Plan block not found.");
+    }
+
+    const nextBlock = (updatedPlan.blocks || []).find((b) => b.status === "pending") || null;
+    const nextTaskId = nextBlock?.taskId ?? updatedPlan.taskId ?? prevState.activeTask?.id ?? null;
+
+    if (nextBlock && nextTaskId) {
+      startFocusSessionForTask(nextTaskId, threshold, {
+        planBlockId: nextBlock.id,
+        stepId: nextBlock.stepId,
+        stepTitle: nextBlock.stepTitle || nextBlock.title,
+      });
+    } else if (prevState.activeTask) {
+      stopActiveFocusSession();
+    }
+
+    emitToRenderer(
+      "active-plan-updated",
+      planRepository.getPlanById(updatedPlan.id) || updatedPlan
+    );
+    return {
+      ok: true,
+      completedBlockId: numericId,
+      nextBlock,
+      plan: planRepository.getPlanById(updatedPlan.id) || updatedPlan,
+      focusState: focusGuard.getState(),
+    };
+  });
+
+  ipcMain.handle("extend-step-checkin", (event, blockId, extendMinutes = 10) => {
+    assertTrustedIpcSender(event);
+    const numericId = Number(blockId);
+    const mins = Math.round(Number(extendMinutes || 0));
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      throw new Error("Valid plan block ID is required.");
+    }
+    if (!Number.isFinite(mins) || mins < 1 || mins > 240) {
+      throw new Error("Extend duration must be between 1 and 240 minutes.");
+    }
+
+    const result = planningCoach.extendBlockAndReschedule({
+      blockId: numericId,
+      extendMinutes: mins,
+    });
+    if (result.extendedBlock) {
+      stepCheckInService.armBlock(result.extendedBlock, { extendMinutes: mins });
+    } else {
+      stepCheckInService.dismiss(numericId);
+    }
+
+    emitToRenderer("step-checkin-prompt", null);
+    if (result.plan) {
+      emitToRenderer("active-plan-updated", result.plan);
+    }
+    if (widgetAutoExpandedByGuard && widgetExpanded) {
+      setWidgetExpandedState(false);
+      widgetAutoExpandedByGuard = false;
+    }
+
+    return {
+      ok: true,
+      ...result,
+    };
+  });
+
+  ipcMain.handle("dismiss-step-checkin", (event, blockId = null) => {
+    assertTrustedIpcSender(event);
+    stepCheckInService.dismiss(blockId);
+    emitToRenderer("step-checkin-prompt", null);
+    return { ok: true };
   });
 }
 

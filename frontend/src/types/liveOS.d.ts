@@ -136,6 +136,36 @@ export type ActivityAnalytics = {
   }[];
 };
 
+export type StepCheckInPrompt = {
+  blockId: number;
+  planId: number;
+  taskId: number | null;
+  stepId: number | null;
+  stepTitle: string;
+  startTime: string;
+  endTime: string;
+  plannedDurationSeconds: number;
+  trackedSeconds: number;
+  triggerReason: "duration_reached" | "end_time_reached";
+  signature: string;
+  promptedAt: string;
+};
+
+export type StepCheckInExtendResult = {
+  ok: boolean;
+  plan: PersistedPlan | null;
+  extendedBlock: GuidedPlanBlock | null;
+  shiftedCount: number;
+};
+
+export type StepCheckInCompleteResult = {
+  ok: boolean;
+  completedBlockId: number;
+  nextBlock: GuidedPlanBlock | null;
+  plan: PersistedPlan | null;
+  focusState: FocusGuardState;
+};
+
 export type LiveOSPermissions = {
   activityTracking: boolean;
   browserBridge: boolean;
@@ -516,6 +546,16 @@ type LiveOSApi = {
     step?: { id?: number | null; title: string } | string | null;
     blocker?: string;
   }) => Promise<StepGuidanceResult>;
+  getStepCheckIn?: () => Promise<StepCheckInPrompt | null>;
+  completeStepCheckIn?: (blockId: number) => Promise<StepCheckInCompleteResult>;
+  extendStepCheckIn?: (
+    blockId: number,
+    extendMinutes: number
+  ) => Promise<StepCheckInExtendResult>;
+  dismissStepCheckIn?: (blockId?: number | null) => Promise<{ ok: boolean }>;
+  onStepCheckInPrompt?: (
+    callback: (prompt: StepCheckInPrompt | null) => void
+  ) => () => void;
   onActivePlanUpdate?: (
     callback: (plan: PersistedPlan | null) => void
   ) => () => void;

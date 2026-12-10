@@ -97,6 +97,16 @@ contextBridge.exposeInMainWorld("liveOS", {
   updatePlanBlock: (blockId, updates) => ipcRenderer.invoke("update-plan-block", blockId, updates),
   replanRemaining: (payload) => ipcRenderer.invoke("replan-remaining", payload),
   getStepGuidance: (payload) => ipcRenderer.invoke("get-step-guidance", payload),
+  getStepCheckIn: () => ipcRenderer.invoke("get-step-checkin"),
+  completeStepCheckIn: (blockId) => ipcRenderer.invoke("complete-step-checkin", blockId),
+  extendStepCheckIn: (blockId, extendMinutes) =>
+    ipcRenderer.invoke("extend-step-checkin", blockId, extendMinutes),
+  dismissStepCheckIn: (blockId) => ipcRenderer.invoke("dismiss-step-checkin", blockId),
+  onStepCheckInPrompt: (callback) => {
+    const handler = (_, data) => callback(data);
+    ipcRenderer.on("step-checkin-prompt", handler);
+    return () => ipcRenderer.removeListener("step-checkin-prompt", handler);
+  },
   onActivePlanUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("active-plan-updated", handler);
