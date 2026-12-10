@@ -1678,9 +1678,14 @@ function registerIpcHandlers() {
     const updatedPlan = planRepository.updatePlanBlock(numericId, updates);
     if (
       (updates.status === "completed" || updates.status === "skipped") &&
-      focusGuard.getState().activePlanBlock?.id === numericId
+      (focusGuard.getState().activePlanBlock?.id === numericId ||
+        stepCheckInService.getActiveCheckIn()?.blockId === numericId)
     ) {
-      emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+      stepCheckInService.reset();
+      emitToRenderer("step-checkin-prompt", null);
+      if (focusGuard.getState().activePlanBlock?.id === numericId) {
+        emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+      }
     }
     if (updatedPlan) {
       emitToRenderer("active-plan-updated", updatedPlan);
@@ -1693,8 +1698,12 @@ function registerIpcHandlers() {
     const updatedPlan = await planningCoach.replanRemaining(
       payload && typeof payload === "object" ? payload : {}
     );
-    if (focusGuard.getState().activePlanBlock) {
-      emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+    if (focusGuard.getState().activePlanBlock || stepCheckInService.getActiveCheckIn()) {
+      stepCheckInService.reset();
+      emitToRenderer("step-checkin-prompt", null);
+      if (focusGuard.getState().activePlanBlock) {
+        emitToRenderer("focus-guard-update", focusGuard.stopFocus());
+      }
     }
     if (updatedPlan) {
       emitToRenderer("active-plan-updated", updatedPlan);

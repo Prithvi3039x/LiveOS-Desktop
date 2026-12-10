@@ -21,6 +21,10 @@ test("renderer respects Electron sandbox isolation and Figma section navigation 
     path.join(srcDir, "components", "OnboardingFlow.tsx"),
     "utf8"
   );
+  const checkInModalSrc = fs.readFileSync(
+    path.join(srcDir, "components", "StepCheckInModal.tsx"),
+    "utf8"
+  );
 
   // Confirm widget hash route, onboarding gate, and Focus Guard metrics/lists
   assert.ok(appSrc.includes('window.location.hash === "#widget"'));
@@ -32,6 +36,10 @@ test("renderer respects Electron sandbox isolation and Figma section navigation 
   assert.ok(focusRulesSrc.includes("Strict Distractions"));
   assert.ok(constraintsSrc.includes("Read-Only Calendar Sync"));
   assert.ok(onboardingSrc.includes("floatingWidget"));
+  assert.ok(appSrc.includes("StepCheckInModal"));
+  assert.ok(widgetSrc.includes("STEP TIME REACHED"));
+  assert.ok(checkInModalSrc.includes("completeStepCheckIn"));
+  assert.ok(checkInModalSrc.includes("extendStepCheckIn"));
 
   // Confirm all 8 navigation sections exist in both Sidebar and App.tsx
   const expectedSections = [
