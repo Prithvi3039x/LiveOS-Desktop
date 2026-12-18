@@ -77,13 +77,15 @@ function resolveExistingTaskId(db, candidateId) {
   return row ? row.id : null;
 }
 
-function resolveExistingStepId(db, candidateId) {
+function resolveExistingStepId(db, candidateId, taskId = null) {
   if (candidateId === null || candidateId === undefined || candidateId === "") {
     return null;
   }
   const id = Number(candidateId);
   if (!Number.isInteger(id) || id <= 0) return null;
-  const row = db.prepare(`SELECT id FROM task_steps WHERE id = ?`).get(id);
+  const row = taskId
+    ? db.prepare(`SELECT id FROM task_steps WHERE id = ? AND taskId = ?`).get(id, Number(taskId))
+    : db.prepare(`SELECT id FROM task_steps WHERE id = ?`).get(id);
   return row ? row.id : null;
 }
 
@@ -246,7 +248,7 @@ function insertBlocks(db, planId, defaultTaskId, blocks = [], startOrder = 0) {
       b.taskId !== undefined ? b.taskId : b.task_id !== undefined ? b.task_id : defaultTaskId;
     const rawStepId = b.stepId !== undefined ? b.stepId : b.step_id;
     const validTaskId = resolveExistingTaskId(db, rawTaskId);
-    const validStepId = resolveExistingStepId(db, rawStepId);
+    const validStepId = resolveExistingStepId(db, rawStepId, validTaskId);
     const title =
       String(b.title || "Focus block")
         .trim()
@@ -476,8 +478,12 @@ function updatePlanBlock(blockId, updates = {}) {
     `
     ).run(nextTitle, nextStart, nextEnd, nextEnergy, nextReason, nextStatus, nextActualSeconds, id);
 
-    if (nextStatus === "completed" && existing.step_id && updates.syncStep !== false) {
-      db.prepare(`UPDATE task_steps SET completed = 1 WHERE id = ?`).run(existing.step_id);
+    if (existing.step_id && updates.syncStep !== false) {
+      if (nextStatus === "completed") {
+        db.prepare(`UPDATE task_steps SET completed = 1 WHERE id = ?`).run(existing.step_id);
+      } else if (nextStatus === "pending" && existing.status === "completed") {
+        db.prepare(`UPDATE task_steps SET completed = 0 WHERE id = ?`).run(existing.step_id);
+      }
     }
 
     db.prepare(
@@ -531,6 +537,35 @@ function replacePendingBlocks(planId, newBlocks = [], { summary = null, source =
 
   db.exec("BEGIN");
   try {
+    const priorPending = db
+      .prepare(
+        `
+        SELECT step_id, title, actual_seconds
+        FROM plan_blocks
+        WHERE plan_id = ? AND status IN ('pending', 'in_progress')
+      `
+      )
+      .all(id);
+    const priorByStepId = new Map();
+    const priorByTitle = new Map();
+    for (const row of priorPending) {
+      const secs = Math.max(0, Number(row.actual_seconds || 0));
+      if (secs <= 0) continue;
+      if (row.step_id) priorByStepId.set(Number(row.step_id), secs);
+      if (row.title) priorByTitle.set(String(row.title).trim().toLowerCase(), secs);
+    }
+
+    const enrichedBlocks = (newBlocks || []).map((b) => {
+      const existingSecs = Math.max(0, Number(b.actualSeconds ?? b.actual_seconds ?? 0));
+      if (existingSecs > 0) return b;
+      const sid = Number(b.stepId ?? b.step_id ?? 0);
+      const tKey = String(b.title || "")
+        .trim()
+        .toLowerCase();
+      const carried = (sid > 0 ? priorByStepId.get(sid) : 0) || priorByTitle.get(tKey) || 0;
+      return carried > 0 ? { ...b, actualSeconds: carried } : b;
+    });
+
     db.prepare(
       `
       DELETE FROM plan_blocks
@@ -549,7 +584,7 @@ function replacePendingBlocks(planId, newBlocks = [], { summary = null, source =
       .get(id);
     const startOrder = Number(maxOrderRow?.maxOrder ?? -1) + 1;
 
-    insertBlocks(db, id, plan.task_id, newBlocks, startOrder);
+    insertBlocks(db, id, plan.task_id, enrichedBlocks, startOrder);
 
     const nextSummary =
       summary !== null && summary !== undefined ? String(summary).slice(0, 320) : plan.summary;

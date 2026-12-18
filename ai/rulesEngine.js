@@ -105,7 +105,7 @@ function classifyByRules({ app = "", title = "", domain = "" } = {}) {
 
   // Leave ambiguous browser domains (e.g. youtube.com, reddit.com) for Cache,
   // Chrome Gemini Nano, title heuristics, or Gemini Flash disambiguation.
-  const isBrowser = /(chrome|brave|edge|firefox|arc|opera)/i.test(app);
+  const isBrowser = /\b(chrome|brave|edge|msedge|firefox|arc|opera)\b/i.test(app);
   if (isBrowser) {
     return null;
   }

@@ -35,10 +35,10 @@ function cleanText(raw = "") {
   const withheld = new Set();
   let text = String(raw || "").trim();
 
-  // Strip Windows paths (e.g. C:\Users\alice\repo\file.js)
-  if (/[A-Za-z]:\\[^\s]+/.test(text)) {
+  // Strip Windows paths (supporting folder names with spaces without spanning into URLs/emails)
+  if (/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n@]+\\)*[^\\/:*?"<>|\r\n\s]+/.test(text)) {
     withheld.add("local file paths");
-    text = text.replace(/[A-Za-z]:\\[^\s]+/g, "[PATH]");
+    text = text.replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n@]+\\)*[^\\/:*?"<>|\r\n\s]+/g, "[PATH]");
   }
 
   // Strip POSIX home/root paths (e.g. /Users/alice/...)
@@ -47,16 +47,16 @@ function cleanText(raw = "") {
     text = text.replace(/(^|\s)\/(Users|home|var|etc|tmp|mnt|opt)\/[^\s]+/g, "$1[PATH]");
   }
 
+  // Strip URLs down to hostname BEFORE emails so https://user:pass@host never leaks username
+  if (/https?:\/\/[^\s]+/i.test(text)) {
+    withheld.add("full URLs and query parameters");
+    text = text.replace(/https?:\/\/(?:[^\s/@]+@)?([^/\s?#]+)[^\s]*/gi, "$1");
+  }
+
   // Strip email addresses
   if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text)) {
     withheld.add("email addresses");
     text = text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL]");
-  }
-
-  // Strip URLs down to hostname (drop path and query/tokens)
-  if (/https?:\/\/[^\s]+/i.test(text)) {
-    withheld.add("full URLs and query parameters");
-    text = text.replace(/https?:\/\/([^/\s?#]+)[^\s]*/gi, "$1");
   }
 
   // Strip common API key / token shapes

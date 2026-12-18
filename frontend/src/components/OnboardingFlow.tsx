@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { KeyStatus, LiveOSPermissions } from "../types/liveOS";
+import BrowserExtensionCard from "./BrowserExtensionCard";
 import { LogoIcon, ShieldIcon, SparkleIcon, TargetIcon } from "./FigmaPrimitives";
 import { buttonPrimary, buttonSecondary, cardClass, eyebrowClass, infoCardClass } from "./ui";
 
@@ -396,6 +397,8 @@ export default function OnboardingFlow({ initialStatus, onComplete }: Props) {
                 {anyCloudEnabled ? "HYBRID" : "LOCAL ONLY"}
               </span>
             </div>
+
+            <BrowserExtensionCard compact />
           </div>
         )}
 

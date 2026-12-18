@@ -11,12 +11,14 @@ const {
   Notification,
   powerMonitor,
   screen,
+  shell,
   Tray,
 } = require("electron");
 
 const {
   startBrowserBridge,
   getBrowserContext,
+  getBridgeStatus,
   closeBrowserTab,
   closeBrowserBridge,
 } = require("./browser/browserBridge");
@@ -66,6 +68,7 @@ let trackingTimer = null;
 let calendarSyncTimer = null;
 let isPolling = false;
 let isIdle = false;
+let isScreenLocked = false;
 let activeWindowFn = null;
 let lastWorkWindowId = null;
 let lastDistractingWindowId = null;
@@ -543,13 +546,33 @@ function emitToRenderer(channel, payload) {
 }
 
 function assertTrustedIpcSender(event) {
-  const url = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
-  if (!url) return;
+  const rawUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
+  if (!rawUrl) {
+    throw new Error("Untrusted IPC sender.");
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Untrusted IPC sender.");
+  }
+
+  if (parsed.protocol === "file:") {
+    return;
+  }
+
+  let devOrigin;
+  try {
+    devOrigin = new URL(DEV_SERVER_URL).origin;
+  } catch {
+    devOrigin = "http://localhost:5173";
+  }
+
   if (
-    url.startsWith("file:") ||
-    url.startsWith(DEV_SERVER_URL) ||
-    url.startsWith("http://localhost:") ||
-    url.startsWith("http://127.0.0.1:")
+    parsed.origin === devOrigin ||
+    (parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"))
   ) {
     return;
   }
@@ -593,7 +616,11 @@ function applyFocusGuardEvaluation({
       lastDistractingWindowId = windowId;
     }
   }
-  if (evaluation.onTaskDeltaSeconds > 0 && evaluation.state.activeTask?.id) {
+  if (
+    evaluation.onTaskDeltaSeconds > 0 &&
+    evaluation.state.activeTask?.id &&
+    !evaluation.state.activePlanBlock?.id
+  ) {
     if (currentSession && !currentSession.sensitive && !currentSession.task_id) {
       currentSession.task_id = evaluation.state.activeTask.id;
       if (currentSession.dbId) {
@@ -880,7 +907,7 @@ function handleBrowserContextUpdate(ctx) {
 }
 
 async function pollOnce() {
-  if (isPolling) return;
+  if (isPolling || isQuitting || isScreenLocked) return;
   isPolling = true;
 
   try {
@@ -906,10 +933,11 @@ async function pollOnce() {
     }
 
     const activeWin = await getActiveWindowInfo();
-    if (!activeWin) return;
+    if (!trackingTimer || isQuitting || isScreenLocked || !activeWin) return;
 
     const activity = extractCurrentActivity(activeWin);
     if (isSelfWindow(activity, activeWin)) {
+      flushSession("self-window");
       return;
     }
 
@@ -979,7 +1007,11 @@ async function pollOnce() {
 
       classifyWithCaching(displayActivity)
         .then((cls) => {
-          if (currentSession === sessionDraft) {
+          if (
+            currentSession === sessionDraft &&
+            sessionDraft.classificationSource !== "chrome:gemini-nano" &&
+            sessionDraft.classificationSource !== "user-correction"
+          ) {
             sessionDraft.category = cls.category;
             sessionDraft.confidence = cls.confidence;
             sessionDraft.rationale = cls.rationale;
@@ -1184,15 +1216,17 @@ function registerIpcHandlers() {
     refreshTrayMenu();
     return updated;
   });
-  ipcMain.handle("delete-task", (_, id) => {
-    if (focusGuard.getState().activeTask?.id === id) {
-      emitToRenderer("focus-guard-update", focusGuard.stopFocus());
-      if (widgetAutoExpandedByGuard && widgetExpanded) {
-        setWidgetExpandedState(false);
-        widgetAutoExpandedByGuard = false;
-      }
+  ipcMain.handle("delete-task", (event, id) => {
+    assertTrustedIpcSender(event);
+    const activeState = focusGuard.getState();
+    if (Number(activeState.activeTask?.id) === Number(id)) {
+      stopActiveFocusSession();
     }
     const res = planningRepository.deleteTask(id);
+    const activePlan = planRepository.getActivePlan();
+    if (activePlan) {
+      emitToRenderer("active-plan-updated", activePlan);
+    }
     refreshTrayMenu();
     return res;
   });
@@ -1440,20 +1474,28 @@ function registerIpcHandlers() {
 
   // Google AI, Security & Privacy IPCs
   ipcMain.handle("get-key-status", () => getExtendedKeyStatus());
-  ipcMain.handle("set-api-key", (_, apiKey) => {
+  ipcMain.handle("set-api-key", (event, apiKey) => {
+    assertTrustedIpcSender(event);
     keyStore.setApiKey(apiKey);
-    return getExtendedKeyStatus();
+    const nextStatus = getExtendedKeyStatus();
+    emitToRenderer("key-status-updated", nextStatus);
+    return nextStatus;
   });
-  ipcMain.handle("clear-api-key", () => {
+  ipcMain.handle("clear-api-key", (event) => {
+    assertTrustedIpcSender(event);
     keyStore.clearApiKey();
-    return getExtendedKeyStatus();
+    const nextStatus = getExtendedKeyStatus();
+    emitToRenderer("key-status-updated", nextStatus);
+    return nextStatus;
   });
-  ipcMain.handle("save-ai-settings", (_, settings) => {
+  ipcMain.handle("save-ai-settings", (event, settings) => {
+    assertTrustedIpcSender(event);
     keyStore.saveSettings(settings);
     syncTrackingStateFromSettings();
     return getExtendedKeyStatus();
   });
-  ipcMain.handle("complete-onboarding", (_, payload = {}) => {
+  ipcMain.handle("complete-onboarding", (event, payload = {}) => {
+    assertTrustedIpcSender(event);
     keyStore.saveSettings({
       aiMode: payload.aiMode || "hybrid",
       permissions: payload.permissions || {},
@@ -1463,18 +1505,24 @@ function registerIpcHandlers() {
     return getExtendedKeyStatus();
   });
 
-  ipcMain.on("move-widget", (_, pos = {}) => {
+  ipcMain.on("move-widget", (event, pos) => {
+    assertTrustedIpcSender(event);
     if (!widgetWin || widgetWin.isDestroyed()) return;
+    if (!pos || typeof pos !== "object") return;
+    const rawX = Number(pos.x);
+    const rawY = Number(pos.y);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
     const width = widgetExpanded ? WIDGET_EXPANDED_WIDTH : ORB_SIZE;
     const height = widgetExpanded ? WIDGET_EXPANDED_HEIGHT : ORB_SIZE;
-    const clamped = clampBoundsToWorkArea(Number(pos.x ?? 0), Number(pos.y ?? 0), width, height);
+    const clamped = clampBoundsToWorkArea(rawX, rawY, width, height);
     if (!widgetExpanded) {
       widgetOrbBounds = { x: clamped.x, y: clamped.y };
     }
     widgetWin.setBounds(clamped);
   });
 
-  ipcMain.handle("set-widget-expanded", (_, expanded) => {
+  ipcMain.handle("set-widget-expanded", (event, expanded) => {
+    assertTrustedIpcSender(event);
     const next = Boolean(expanded);
     if (!next) {
       widgetAutoExpandedByGuard = false;
@@ -1482,10 +1530,43 @@ function registerIpcHandlers() {
     return setWidgetExpandedState(next);
   });
 
-  ipcMain.handle("open-main-app", async () => {
+  ipcMain.handle("open-main-app", async (event) => {
+    assertTrustedIpcSender(event);
     await showMainWindow();
     widgetAutoExpandedByGuard = false;
     setWidgetExpandedState(false);
+  });
+
+  function resolveBrowserExtensionPath() {
+    const packagedPath = process.resourcesPath
+      ? path.join(process.resourcesPath, "browser-extension")
+      : null;
+    if (packagedPath && fs.existsSync(packagedPath)) return packagedPath;
+    return path.join(__dirname, "browser-extension");
+  }
+
+  ipcMain.handle("get-extension-status", (event) => {
+    assertTrustedIpcSender(event);
+    const extPath = resolveBrowserExtensionPath();
+    return {
+      path: extPath,
+      exists: fs.existsSync(extPath),
+      ...getBridgeStatus(),
+    };
+  });
+
+  ipcMain.handle("open-extension-folder", async (event) => {
+    assertTrustedIpcSender(event);
+    const extPath = resolveBrowserExtensionPath();
+    if (!fs.existsSync(extPath)) {
+      return { ok: false, error: "Extension folder not found.", path: extPath };
+    }
+    const openError = await shell.openPath(extPath);
+    return {
+      ok: !openError,
+      error: openError || null,
+      path: extPath,
+    };
   });
 
   ipcMain.handle("get-work-blocks", () => workBlockRepository.getWorkBlocks(50));
@@ -1498,10 +1579,12 @@ function registerIpcHandlers() {
     proposalRepository.resolveProposal(proposalId, decision)
   );
 
-  ipcMain.handle("get-privacy-ledger", (_, limit) =>
-    privacyLedgerRepository.getPrivacyLedger(limit || 100)
-  );
-  ipcMain.handle("clear-privacy-ledger", () => {
+  ipcMain.handle("get-privacy-ledger", (event, limit) => {
+    assertTrustedIpcSender(event);
+    return privacyLedgerRepository.getPrivacyLedger(limit || 100);
+  });
+  ipcMain.handle("clear-privacy-ledger", (event) => {
+    assertTrustedIpcSender(event);
     privacyLedgerRepository.clearPrivacyLedger();
     return [];
   });
@@ -1607,8 +1690,9 @@ function registerIpcHandlers() {
       }
     }
 
+    let stepIdMap = new Map();
     if (resolvedTaskId && Array.isArray(payload.stepsDraft)) {
-      const formattedStepTitles = payload.stepsDraft
+      const normalizedDrafts = payload.stepsDraft
         .map((s) => {
           const base = String(s.title || "")
             .replace(/\s*\(~?\d+\s*m(?:in)?\)\s*$/i, "")
@@ -1618,21 +1702,37 @@ function registerIpcHandlers() {
             10,
             Math.min(240, Math.round(Number(s.estimated_minutes ?? s.estimatedMinutes ?? 45)))
           );
-          return `${base} (~${mins}m)`;
+          return {
+            id: s.id ?? s.stepId ?? null,
+            completed: s.completed,
+            title: `${base} (~${mins}m)`,
+          };
         })
         .filter(Boolean);
 
-      if (formattedStepTitles.length > 0) {
-        persistedSteps = planningRepository.replaceTaskSteps(
+      if (normalizedDrafts.length > 0) {
+        const reconciled = planningRepository.reconcileTaskSteps(
           Number(resolvedTaskId),
-          formattedStepTitles
+          normalizedDrafts
         );
+        persistedSteps = reconciled.steps;
+        stepIdMap = reconciled.idMap;
       }
     }
 
     const rawBlocks = Array.isArray(payload.blocks) ? payload.blocks : [];
     const mappedBlocks = rawBlocks.map((b, idx) => {
-      let stepId = b.stepId ?? b.step_id ?? null;
+      const rawStepId = b.stepId ?? b.step_id ?? null;
+      let stepId =
+        rawStepId && stepIdMap.has(Number(rawStepId))
+          ? stepIdMap.get(Number(rawStepId))
+          : rawStepId;
+
+      if (stepId && persistedSteps.length > 0) {
+        const stillExists = persistedSteps.some((ps) => Number(ps.id) === Number(stepId));
+        if (!stillExists) stepId = null;
+      }
+
       if (
         !stepId &&
         persistedSteps.length > 0 &&
@@ -1640,14 +1740,18 @@ function registerIpcHandlers() {
         persistedSteps[b.stepIndex]
       ) {
         stepId = persistedSteps[b.stepIndex].id;
-      } else if (!stepId && persistedSteps[idx]) {
+      } else if (!stepId && persistedSteps.length > 0) {
         const cleanBlockTitle = String(b.title || "")
           .trim()
           .toLowerCase();
         const byTitle = persistedSteps.find((ps) =>
           ps.title.toLowerCase().startsWith(cleanBlockTitle)
         );
-        if (byTitle) stepId = byTitle.id;
+        if (byTitle) {
+          stepId = byTitle.id;
+        } else if (persistedSteps[idx]) {
+          stepId = persistedSteps[idx].id;
+        }
       }
       return {
         ...b,
@@ -1661,6 +1765,7 @@ function registerIpcHandlers() {
       taskId: resolvedTaskId,
       blocks: mappedBlocks,
     });
+    refreshTrayMenu();
     emitToRenderer("active-plan-updated", saved);
     return saved;
   });
@@ -1820,8 +1925,12 @@ if (gotSingleInstanceLock) {
     registerIpcHandlers();
 
     powerMonitor.on("suspend", () => flushSession("suspend"));
-    powerMonitor.on("lock-screen", () => flushSession("lock-screen"));
+    powerMonitor.on("lock-screen", () => {
+      isScreenLocked = true;
+      flushSession("lock-screen");
+    });
     powerMonitor.on("unlock-screen", () => {
+      isScreenLocked = false;
       isIdle = false;
     });
 
@@ -1861,6 +1970,9 @@ app.on("before-quit", () => {
     tray.destroy();
     tray = null;
   }
+});
+
+app.on("will-quit", () => {
   closeDatabase();
 });
 

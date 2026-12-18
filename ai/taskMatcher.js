@@ -244,7 +244,12 @@ async function rebuildWorkBlocksAndPropose() {
 
   try {
     const sessions = sessionRepository.getSessions(100);
-    const safeSessions = sessions.filter((s) => !isSensitiveActivity(s));
+    const safeSessions = sessions.filter(
+      (s) =>
+        s.classificationSource !== "privacy-filter" &&
+        s.title !== "Private activity (masked)" &&
+        !isSensitiveActivity(s)
+    );
     const blocks = taskSessionBuilder.buildSessions(safeSessions);
     const tasks = await taskRepository.getAllTasks();
 
@@ -261,6 +266,9 @@ async function rebuildWorkBlocksAndPropose() {
     };
   } finally {
     isProcessing = false;
+    if (pendingSessions.length > 0) {
+      processQueue();
+    }
   }
 }
 

@@ -39,6 +39,8 @@
       "!**/*.db",
       "!**/*.db-*",
       "!.env",
+      "!**/.env",
+      "!**/.env.*",
       "!.local-data/**"
     ],
     "extraResources": [

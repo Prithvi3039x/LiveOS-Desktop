@@ -48,6 +48,12 @@ test("redactActivity and cleanText strip paths, emails, query strings, and API t
   const plain = cleanText("Normal title without secrets");
   assert.strictEqual(plain.cleaned, "Normal title without secrets");
   assert.deepStrictEqual(plain.withheld, []);
+
+  // Credential-bearing URL strips username before email regex
+  const credUrl = cleanText("Opened https://alice:secret123@intranet.local/docs?q=1");
+  assert.ok(!credUrl.cleaned.includes("alice"));
+  assert.ok(!credUrl.cleaned.includes("secret123"));
+  assert.ok(credUrl.cleaned.includes("intranet.local"));
 });
 
 test("buildActivitySignature normalizes unread counters and timestamps consistently", () => {

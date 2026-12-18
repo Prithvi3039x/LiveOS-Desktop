@@ -98,7 +98,15 @@ export default function GoalsSection() {
       refreshTracked();
     });
     const unsubscribePlan = window.liveOS.onActivePlanUpdate?.(() => {
-      refreshTracked();
+      fetchGoalsMetadata()
+        .then((data) => {
+          if (!active) return;
+          setTasks(data.tasks);
+          setTrackedByTask(data.trackedSeconds);
+          setFocusState(data.focusState);
+          setStepStats(data.stepStats);
+        })
+        .catch(() => {});
     });
     return () => {
       active = false;

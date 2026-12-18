@@ -44,7 +44,7 @@ const TIER2_SHORT_FEED_TITLE_PATTERN =
 const TIER2_DESKTOP_PATTERN = /\b(instagram|facebook|netflix|steam|epic games|tiktok)\b/i;
 const TIER1_DESKTOP_PATTERN =
   /\b(whatsapp|slack|discord|microsoft teams|zoom|telegram|outlook|thunderbird)\b/i;
-const BROWSER_APP_PATTERN = /(chrome|brave|edge|firefox|arc|opera)/i;
+const BROWSER_APP_PATTERN = /\b(chrome|brave|edge|msedge|firefox|arc|opera)\b/i;
 
 const EXPLICIT_PLATFORM_KEYWORDS = [
   { key: "whatsapp", domains: ["web.whatsapp.com", "whatsapp.com"] },
@@ -170,11 +170,12 @@ function matchCustomRule(descriptor, rules = [], { allowTitleMatch = false } = {
       }
     }
 
-    if (!descriptor.isBrowser) {
+    if (!descriptor.isBrowser || !descriptor.cleanDomain) {
       if (
         appKey === pattern ||
         appKey.includes(pattern) ||
-        (allowTitleMatch && descriptor.titleLower.includes(pattern))
+        (allowTitleMatch && descriptor.titleLower.includes(pattern)) ||
+        (!descriptor.cleanDomain && descriptor.titleLower.includes(pattern))
       ) {
         return rule;
       }
@@ -340,6 +341,7 @@ class FocusGuard {
       this.driftSeconds = 0;
       this.isDrifting = false;
       this.lastReason = null;
+      this.activeDistraction = null;
       this.zone = "snoozed";
       this.lastZone = "snoozed";
       this.lastPromptKey = null;
@@ -380,31 +382,6 @@ class FocusGuard {
       };
     }
 
-    if (isDeveloperSubdomainException(descriptor.cleanDomain, descriptor.titleLower)) {
-      return {
-        zone: "allowed",
-        ...descriptor,
-        snoozedUntil: null,
-        zoneReason: "Developer docs/console exception",
-      };
-    }
-
-    if (
-      isPlatformExplicitlyInGoal({
-        cleanDomain: descriptor.cleanDomain,
-        appLower: descriptor.appLower,
-        titleLower: descriptor.titleLower,
-        goalText,
-      })
-    ) {
-      return {
-        zone: "allowed",
-        ...descriptor,
-        snoozedUntil: null,
-        zoneReason: "Relevant to active goal",
-      };
-    }
-
     // Active snooze takes precedence over Tier 1 warning (and any manually snoozed key)
     const activeSnooze = this.snoozes.get(descriptor.targetKey);
     if (activeSnooze) {
@@ -427,6 +404,31 @@ class FocusGuard {
         ...descriptor,
         snoozedUntil: null,
         zoneReason: `Strict Distractions rule (${matchedBlockRule.pattern})`,
+      };
+    }
+
+    if (isDeveloperSubdomainException(descriptor.cleanDomain, descriptor.titleLower)) {
+      return {
+        zone: "allowed",
+        ...descriptor,
+        snoozedUntil: null,
+        zoneReason: "Developer docs/console exception",
+      };
+    }
+
+    if (
+      isPlatformExplicitlyInGoal({
+        cleanDomain: descriptor.cleanDomain,
+        appLower: descriptor.appLower,
+        titleLower: descriptor.titleLower,
+        goalText,
+      })
+    ) {
+      return {
+        zone: "allowed",
+        ...descriptor,
+        snoozedUntil: null,
+        zoneReason: "Relevant to active goal",
       };
     }
 
@@ -637,7 +639,7 @@ class FocusGuard {
 
     const wasAlerting = prevZone === "tier1_warning" || prevZone === "tier2_social";
     const onTaskDeltaSeconds =
-      classified.zone === "allowed" && this.activePlanBlock ? deltaSeconds : 0;
+      classified.zone === "allowed" && (this.activePlanBlock || this.activeTask) ? deltaSeconds : 0;
 
     return {
       zone: classified.zone,

@@ -61,6 +61,29 @@ test("categoryService routes privacy blocklist, rules, Gemini Nano, signature ca
     });
     assert.strictEqual(fallback.category, "education");
     assert.strictEqual(fallback.source, "local:heuristic");
+
+    // Manual user correction overrides even deterministic Tier 1 rules (e.g. VS Code)
+    const sessionRepo = require("../database/sessionRepository");
+    const savedVscode = sessionRepo.saveSession({
+      app: "Visual Studio Code",
+      title: "study notes",
+      domain: "",
+      category: "development",
+      confidence: 0.9,
+      rationale: "IDE",
+      classificationSource: "rule",
+      startTime: new Date().toISOString(),
+      endTime: new Date().toISOString(),
+      duration: 60,
+    });
+    sessionRepo.correctSessionCategory(savedVscode.id, "education");
+    const correctedHit = await classifyWithCaching({
+      app: "Visual Studio Code",
+      title: "study notes",
+      domain: "",
+    });
+    assert.strictEqual(correctedHit.category, "education");
+    assert.strictEqual(correctedHit.source, "cache:user");
   } finally {
     keyStore.loadSettings = origLoadSettings;
     closeDatabase();

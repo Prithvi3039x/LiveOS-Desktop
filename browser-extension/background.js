@@ -22,12 +22,38 @@ let socket = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let debounceTimer = null;
+let detectedBrowserName = null;
+let nanoClassificationInFlight = false;
 
 function detectBrowserName() {
+  if (detectedBrowserName) return detectedBrowserName;
   const ua = navigator.userAgent || "";
-  if (ua.includes("Edg/")) return "Microsoft Edge";
-  if (ua.includes("Brave")) return "Brave";
+  if (ua.includes("Edg/")) {
+    detectedBrowserName = "Microsoft Edge";
+    return detectedBrowserName;
+  }
+  if (ua.includes("Brave")) {
+    detectedBrowserName = "Brave";
+    return detectedBrowserName;
+  }
   return "Chrome";
+}
+
+async function resolveBrowserIdentity() {
+  if (detectedBrowserName) return detectedBrowserName;
+  try {
+    if (navigator.brave && typeof navigator.brave.isBrave === "function") {
+      const isBrave = await navigator.brave.isBrave();
+      if (isBrave) {
+        detectedBrowserName = "Brave";
+        return detectedBrowserName;
+      }
+    }
+  } catch {
+    // Fallback to User-Agent inspection
+  }
+  detectedBrowserName = detectBrowserName();
+  return detectedBrowserName;
 }
 
 function cleanDomain(hostname) {
@@ -120,8 +146,9 @@ function scheduleReconnect() {
 async function classifyLocallyWithGeminiNano(payload) {
   if (!payload || payload.incognito || !payload.domain) return null;
   if (SKIP_NANO_DOMAINS.test(payload.domain)) return null;
-  if (!globalThis.LanguageModel) return null;
+  if (!globalThis.LanguageModel || nanoClassificationInFlight) return null;
 
+  nanoClassificationInFlight = true;
   let session = null;
   try {
     const availability = await globalThis.LanguageModel.availability({
@@ -168,6 +195,7 @@ async function classifyLocallyWithGeminiNano(payload) {
     console.warn("Gemini Nano classification skipped:", err?.message || err);
     return null;
   } finally {
+    nanoClassificationInFlight = false;
     try {
       session?.destroy();
     } catch {
@@ -269,11 +297,12 @@ async function emitTabPayload(tab) {
 
     const tabId = Number.isInteger(tab.id) && tab.id >= 0 ? tab.id : null;
     const windowId = Number.isInteger(tab.windowId) && tab.windowId >= 0 ? tab.windowId : null;
+    const browserName = await resolveBrowserIdentity();
 
     const payload = tab.incognito
       ? {
           type: "tab-context",
-          browser: detectBrowserName(),
+          browser: browserName,
           tabId,
           windowId,
           domain: "incognito",
@@ -283,7 +312,7 @@ async function emitTabPayload(tab) {
         }
       : {
           type: "tab-context",
-          browser: detectBrowserName(),
+          browser: browserName,
           tabId,
           windowId,
           domain,
@@ -323,9 +352,32 @@ async function emitTabPayload(tab) {
 function queueTab(tab) {
   if (!tab || !tab.url) return;
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    emitTabPayload(tab);
+  debounceTimer = setTimeout(async () => {
+    try {
+      const [activeTab] = await chrome.tabs.query({
+        active: true,
+        lastFocusedWindow: true,
+      });
+      if (activeTab && activeTab.url) {
+        await emitTabPayload(activeTab);
+        return;
+      }
+    } catch {
+      // Fallback to event tab snapshot if windows query is unavailable
+    }
+    await emitTabPayload(tab);
   }, TAB_DEBOUNCE_MS);
+}
+
+async function ensureKeepaliveAlarm() {
+  try {
+    const existing = await chrome.alarms.get(KEEPALIVE_ALARM);
+    if (!existing) {
+      await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+    }
+  } catch {
+    // Ignore alarms permission error in restricted contexts
+  }
 }
 
 async function syncCurrentActiveTab() {
@@ -358,8 +410,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+  await ensureKeepaliveAlarm();
   try {
+    const focusedWindow = await chrome.windows.getLastFocused();
+    if (focusedWindow?.id && windowId !== focusedWindow.id) return;
     const tab = await chrome.tabs.get(tabId);
     queueTab(tab);
   } catch (err) {
@@ -367,16 +422,25 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   }
 });
 
-chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
   if (!tab?.active) return;
   if (changeInfo.title || changeInfo.url || changeInfo.status === "complete") {
+    try {
+      const focusedWindow = await chrome.windows.getLastFocused();
+      if (focusedWindow?.id && tab.windowId !== focusedWindow.id) return;
+    } catch {
+      // Ignore focus check error
+    }
     queueTab(tab);
   }
 });
 
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  await ensureKeepaliveAlarm();
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   await syncCurrentActiveTab();
 });
 
+resolveBrowserIdentity();
+ensureKeepaliveAlarm();
 connectSocket();

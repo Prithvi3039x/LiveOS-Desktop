@@ -121,6 +121,8 @@ contextBridge.exposeInMainWorld("liveOS", {
     return () => ipcRenderer.removeListener("widget-expanded-changed", handler);
   },
   openMainApp: () => ipcRenderer.invoke("open-main-app"),
+  getExtensionStatus: () => ipcRenderer.invoke("get-extension-status"),
+  openExtensionFolder: () => ipcRenderer.invoke("open-extension-folder"),
   onKeyStatusUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("key-status-updated", handler);

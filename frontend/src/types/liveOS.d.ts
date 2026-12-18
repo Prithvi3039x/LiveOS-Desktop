@@ -215,6 +215,21 @@ export type CalendarSyncResult = {
   constraints: Constraint[];
 };
 
+export type BrowserExtensionStatus = {
+  path: string;
+  exists: boolean;
+  listening: boolean;
+  connected: boolean;
+  clientCount: number;
+  browser: string | null;
+};
+
+export type OpenExtensionFolderResult = {
+  ok: boolean;
+  error?: string | null;
+  path: string;
+};
+
 export type KeyStatus = {
   configured: boolean;
   source: "safeStorage" | "session_memory" | "bundled_env" | "env" | "none";
@@ -564,6 +579,8 @@ type LiveOSApi = {
   setWidgetExpanded?: (expanded: boolean) => Promise<boolean>;
   onWidgetExpandedChanged?: (callback: (expanded: boolean) => void) => () => void;
   openMainApp?: () => Promise<void>;
+  getExtensionStatus?: () => Promise<BrowserExtensionStatus>;
+  openExtensionFolder?: () => Promise<OpenExtensionFolderResult>;
   onKeyStatusUpdate?: (callback: (status: KeyStatus) => void) => () => void;
 };
 

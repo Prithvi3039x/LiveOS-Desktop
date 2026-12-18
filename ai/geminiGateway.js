@@ -396,9 +396,14 @@ async function runInteraction({
 
 async function classifyActivityWithGemini(activity, taskTitles = []) {
   const settings = keyStore.loadSettings();
+  if (settings.aiMode === "local_only" || settings.permissions?.cloudClassification === false) {
+    throw new Error("Cloud activity classification is paused by privacy settings.");
+  }
   const model = settings.fastModel || "gemini-3.5-flash-lite";
   const { redacted, withheldFields } = redactActivity(activity);
-  const minimizedTasks = taskTitles.slice(0, 12).map((t) => String(t).slice(0, 80));
+  const minimizedTasks = taskTitles
+    .slice(0, 12)
+    .map((t) => cleanText(String(t || "")).cleaned.slice(0, 80));
 
   const payloadForLedger = {
     activity: redacted,
@@ -450,9 +455,11 @@ async function proposeTaskMatchWithGemini(workBlock, tasks = []) {
 
   const minimizedTasks = tasks.slice(0, 15).map((t) => ({
     id: t.id,
-    title: String(t.title || "").slice(0, 80),
+    title: cleanText(String(t.title || "")).cleaned.slice(0, 80),
     context: t.context || null,
-    expectedOutcome: t.expectedOutcome ? String(t.expectedOutcome).slice(0, 120) : null,
+    expectedOutcome: t.expectedOutcome
+      ? cleanText(String(t.expectedOutcome)).cleaned.slice(0, 120)
+      : null,
   }));
 
   const payloadForLedger = {
@@ -579,8 +586,10 @@ async function decomposeGoalWithGemini(task) {
   const model = settings.reasoningModel || "gemini-4-hydrogen";
 
   const payloadForLedger = {
-    title: String(task.title || "").slice(0, 120),
-    expectedOutcome: task.expectedOutcome ? String(task.expectedOutcome).slice(0, 200) : null,
+    title: cleanText(String(task.title || "")).cleaned.slice(0, 120),
+    expectedOutcome: task.expectedOutcome
+      ? cleanText(String(task.expectedOutcome)).cleaned.slice(0, 200)
+      : null,
     estimatedHours: task.estimatedHours ?? null,
     difficulty: task.difficulty || null,
     context: task.context || null,
@@ -631,7 +640,7 @@ async function generateDayPlanWithGemini({
     currentHour,
     tasks: tasks.slice(0, 12).map((t) => ({
       id: t.id,
-      title: String(t.title).slice(0, 80),
+      title: cleanText(String(t.title || "")).cleaned.slice(0, 80),
       priority: t.priority,
       difficulty: t.difficulty,
       deadline: t.deadline,
@@ -707,7 +716,7 @@ async function generateWeeklyReviewWithGemini({
     productiveByTimeOfDay: bucketSummary,
     declaredEnergyPreferences: energyPreferences,
     tasksProgress: tasks.slice(0, 12).map((t) => ({
-      title: String(t.title || "").slice(0, 80),
+      title: cleanText(String(t.title || "")).cleaned.slice(0, 80),
       estimatedHours: t.estimatedHours ?? null,
       actualHours: Number(((trackedSecondsByTask[t.id] || 0) / 3600).toFixed(2)),
       priority: t.priority,

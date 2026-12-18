@@ -1,5 +1,13 @@
 const { parseTimeToMinutes } = require("./localPlanner");
 
+function getLocalDateKey(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 /**
  * Tracks active Guided Plan step timing and decides when to prompt the user
  * ("You've reached your planned time for this step — have you completed this?").
@@ -23,7 +31,7 @@ class StepCheckInService {
     return `${blockId}:${targetEndMin ?? "none"}:${durationTargetSeconds}`;
   }
 
-  armBlock(block, { now = new Date(), extendMinutes = null } = {}) {
+  armBlock(block, { now = new Date(), extendMinutes = null, forceRearm = false } = {}) {
     if (!block || !block.id) {
       this.reset();
       return null;
@@ -43,17 +51,15 @@ class StepCheckInService {
 
     if (typeof extendMinutes === "number" && extendMinutes > 0) {
       durationTargetSeconds = currentSeconds + Math.round(extendMinutes * 60);
-    } else if (this.armed && Number(this.armed.blockId) === Number(block.id)) {
-      // Already armed for this block without extension — preserve existing baseline
+    } else if (!forceRearm && this.armed && Number(this.armed.blockId) === Number(block.id)) {
       return this.armed;
     } else if (endMin !== null && nowMinutes >= endMin) {
       // Late start after scheduled endTime: require a full step duration of focused work
       durationTargetSeconds = currentSeconds + plannedDurationSeconds;
+    } else if (currentSeconds >= plannedDurationSeconds) {
+      durationTargetSeconds = currentSeconds + plannedDurationSeconds;
     } else {
-      durationTargetSeconds = Math.max(plannedDurationSeconds, currentSeconds + 60);
-      if (currentSeconds === 0) {
-        durationTargetSeconds = plannedDurationSeconds;
-      }
+      durationTargetSeconds = plannedDurationSeconds;
     }
 
     const canTriggerByClock = endMin !== null && nowMinutes < endMin;
@@ -67,6 +73,7 @@ class StepCheckInService {
       stepTitle: String(block.stepTitle || block.title || "Current step"),
       startTime: block.startTime,
       endTime: block.endTime,
+      armedDateKey: getLocalDateKey(nowDate),
       plannedDurationSeconds,
       durationTargetSeconds,
       endMinutes: endMin,
@@ -101,11 +108,16 @@ class StepCheckInService {
       return { shouldNotify: false, checkIn: null, changed: false };
     }
 
+    const nowDate = now instanceof Date ? now : new Date(now);
+    const latestEndMin = parseTimeToMinutes(block.endTime);
+
     if (!this.armed || Number(this.armed.blockId) !== Number(block.id)) {
-      this.armBlock(block, { now });
+      this.armBlock(block, { now: nowDate });
+    } else if (latestEndMin !== null && latestEndMin !== this.armed.endMinutes) {
+      // External block schedule update: sync endMinutes/signature cleanly
+      this.armBlock(block, { now: nowDate, forceRearm: true });
     }
 
-    // Sync latest title/time window if block metadata changed without invalidating current arm
     this.armed.stepTitle = String(block.stepTitle || block.title || this.armed.stepTitle);
     this.armed.startTime = block.startTime || this.armed.startTime;
     this.armed.endTime = block.endTime || this.armed.endTime;
@@ -122,8 +134,12 @@ class StepCheckInService {
       return { shouldNotify: false, checkIn: null, changed: false };
     }
 
-    const nowDate = now instanceof Date ? now : new Date(now);
-    const nowMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+    let effectiveNowMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const todayKey = getLocalDateKey(nowDate);
+    if (todayKey !== this.armed.armedDateKey) {
+      effectiveNowMinutes += 24 * 60;
+    }
+
     const trackedSeconds = Math.max(0, Number(block.actualSeconds || 0));
 
     let triggerReason = null;
@@ -132,7 +148,7 @@ class StepCheckInService {
     } else if (
       this.armed.canTriggerByClock &&
       this.armed.endMinutes !== null &&
-      nowMinutes >= this.armed.endMinutes
+      effectiveNowMinutes >= this.armed.endMinutes
     ) {
       triggerReason = "end_time_reached";
     }

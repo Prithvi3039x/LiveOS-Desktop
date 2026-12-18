@@ -59,7 +59,10 @@ export default function PlannerSection({ onNavigate }: Props) {
   const [stuckOpen, setStuckOpen] = useState(false);
   const [blockerInput, setBlockerInput] = useState("");
   const [loadingGuidance, setLoadingGuidance] = useState(false);
-  const [guidance, setGuidance] = useState<StepGuidanceResult | null>(null);
+  const [guidanceEntry, setGuidanceEntry] = useState<{
+    blockId: number;
+    data: StepGuidanceResult;
+  } | null>(null);
 
   async function refreshPlannerState() {
     const [plan, allTasks, focus] = await Promise.all([
@@ -97,7 +100,7 @@ export default function PlannerSection({ onNavigate }: Props) {
       window.liveOS
         .getActivePlan()
         .then((plan) => {
-          if (active && plan) setActivePlan(plan);
+          if (active) setActivePlan(plan);
         })
         .catch(() => {});
     }, 10000);
@@ -142,7 +145,7 @@ export default function PlannerSection({ onNavigate }: Props) {
       status: "completed",
     });
     setActivePlan(updated);
-    setGuidance(null);
+    setGuidanceEntry(null);
     setStuckOpen(false);
 
     if (updated) {
@@ -161,6 +164,10 @@ export default function PlannerSection({ onNavigate }: Props) {
   ) {
     const updated = await window.liveOS.updatePlanBlock(blockId, { status });
     setActivePlan(updated);
+    if (status === "completed" || status === "skipped") {
+      setGuidanceEntry(null);
+      setStuckOpen(false);
+    }
   }
 
   async function handleReplanRemaining() {
@@ -197,7 +204,7 @@ export default function PlannerSection({ onNavigate }: Props) {
         step: { id: block.stepId, title: block.title },
         blocker: text,
       });
-      setGuidance(res);
+      setGuidanceEntry({ blockId: block.id, data: res });
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : "Could not load step guidance."
@@ -223,6 +230,10 @@ export default function PlannerSection({ onNavigate }: Props) {
     0
   );
   const currentBlock = findCurrentBlock(blocks);
+  const guidance =
+    currentBlock && guidanceEntry?.blockId === currentBlock.id
+      ? guidanceEntry.data
+      : null;
 
   return (
     <div className="space-y-5">
@@ -277,7 +288,7 @@ export default function PlannerSection({ onNavigate }: Props) {
           onCommitted={async (savedPlan) => {
             setActivePlan(savedPlan);
             setWizardOpen(false);
-            setGuidance(null);
+            setGuidanceEntry(null);
             setStuckOpen(false);
             const allTasks = await window.liveOS.getTasks();
             setTasks(allTasks);

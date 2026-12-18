@@ -49,15 +49,27 @@ async function classifyWithCaching(activity = {}) {
     };
   }
 
+  // Check manual user corrections in Tier 2 cache before built-in Tier 1 rules
+  const signature = buildActivitySignature(activity);
+  const cached = signatureRepo.findSignature(signature.hash);
+  if (cached && cached.source === "user") {
+    signatureRepo.touchSignature(signature.hash);
+    return {
+      category: cached.category,
+      confidence: cached.confidence,
+      rationale: cached.rationale || "Learned from your manual category correction",
+      source: `cache:${cached.source}`,
+      sensitive: false,
+    };
+  }
+
   // Tier 1: Deterministic local rules (0ms, $0)
   const ruleResult = classifyByRules(activity);
   if (ruleResult) {
     return { ...ruleResult, sensitive: false };
   }
 
-  // Tier 2: Local activity_signatures cache (24h TTL + user corrections)
-  const signature = buildActivitySignature(activity);
-  const cached = signatureRepo.findSignature(signature.hash);
+  // Tier 2: Local activity_signatures cache (24h TTL)
   if (cached) {
     signatureRepo.touchSignature(signature.hash);
     return {

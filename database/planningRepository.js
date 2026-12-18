@@ -50,7 +50,7 @@ function createTask(task) {
       task.estimatedHours ?? null,
       task.priority || null,
       task.difficulty || null,
-      task.canBeSplit ? 1 : 0,
+      task.canBeSplit !== undefined ? (task.canBeSplit ? 1 : 0) : 1,
       task.preferredWorkSession ?? null,
       task.context || null
     );
@@ -59,6 +59,8 @@ function createTask(task) {
 
 function updateTask(id, task) {
   const db = getDb();
+  const existing = db.prepare(`SELECT canBeSplit FROM tasks WHERE id = ?`).get(id);
+  if (!existing) return null;
   db.prepare(
     `
     UPDATE tasks SET
@@ -80,7 +82,7 @@ function updateTask(id, task) {
     task.estimatedHours ?? null,
     task.priority || null,
     task.difficulty || null,
-    task.canBeSplit ? 1 : 0,
+    task.canBeSplit !== undefined ? (task.canBeSplit ? 1 : 0) : existing.canBeSplit,
     task.preferredWorkSession ?? null,
     task.context || null,
     id
@@ -150,6 +152,64 @@ function replaceTaskSteps(taskId, titles = []) {
     throw err;
   }
   return getTaskSteps(taskId);
+}
+
+function reconcileTaskSteps(taskId, stepDrafts = []) {
+  const db = getDb();
+  const existingRows = db
+    .prepare(`SELECT * FROM task_steps WHERE taskId = ? ORDER BY stepOrder ASC`)
+    .all(taskId);
+  const existingById = new Map(existingRows.map((row) => [Number(row.id), row]));
+  const keptIds = new Set();
+  const idMap = new Map();
+
+  db.exec("BEGIN");
+  try {
+    const updateStmt = db.prepare(
+      `UPDATE task_steps SET title = ?, stepOrder = ?, completed = ? WHERE id = ? AND taskId = ?`
+    );
+    const insertStmt = db.prepare(
+      `INSERT INTO task_steps (taskId, title, stepOrder, completed) VALUES (?, ?, ?, ?)`
+    );
+
+    stepDrafts.forEach((draft, idx) => {
+      const title = typeof draft === "string" ? draft : String(draft?.title || "").trim();
+      if (!title) return;
+      const candidateId = Number(draft?.id ?? draft?.stepId ?? 0);
+      const existing = Number.isInteger(candidateId) ? existingById.get(candidateId) : null;
+
+      if (existing) {
+        const completed =
+          draft?.completed !== undefined ? (draft.completed ? 1 : 0) : existing.completed;
+        updateStmt.run(title, idx, completed, existing.id, taskId);
+        keptIds.add(existing.id);
+        idMap.set(existing.id, existing.id);
+      } else {
+        const completed = draft?.completed ? 1 : 0;
+        const res = insertStmt.run(taskId, title, idx, completed);
+        const newId = Number(res.lastInsertRowid);
+        keptIds.add(newId);
+        if (candidateId > 0) idMap.set(candidateId, newId);
+      }
+    });
+
+    const deleteStmt = db.prepare(`DELETE FROM task_steps WHERE id = ? AND taskId = ?`);
+    for (const row of existingRows) {
+      if (!keptIds.has(Number(row.id))) {
+        deleteStmt.run(row.id, taskId);
+      }
+    }
+
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+
+  return {
+    steps: getTaskSteps(taskId),
+    idMap,
+  };
 }
 
 function updateTaskStep(id, updates) {
@@ -404,6 +464,7 @@ module.exports = {
   getTaskSteps,
   createTaskStep,
   replaceTaskSteps,
+  reconcileTaskSteps,
   updateTaskStep,
   deleteTaskStep,
   reorderTaskSteps,

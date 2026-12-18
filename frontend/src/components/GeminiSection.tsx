@@ -7,6 +7,7 @@ import type {
   TaskProposal,
   WeeklyReview,
 } from "../types/liveOS";
+import BrowserExtensionCard from "./BrowserExtensionCard";
 import { DownloadIcon, ModelBadge, SparkleIcon } from "./FigmaPrimitives";
 import {
   buttonDanger,
@@ -154,6 +155,7 @@ export default function GeminiSection({
     if (!apiKeyInput.trim()) return;
     const next = await window.liveOS.setApiKey(apiKeyInput.trim());
     setKeyStatus(next);
+    onStatusUpdated?.(next);
     setApiKeyInput("");
     setStatusMessage(
       next.safeStorageAvailable
@@ -165,6 +167,7 @@ export default function GeminiSection({
   async function handleClearKey() {
     const next = await window.liveOS.clearApiKey();
     setKeyStatus(next);
+    onStatusUpdated?.(next);
     setStatusMessage("Stored Gemini API key removed.");
   }
 
@@ -297,8 +300,9 @@ export default function GeminiSection({
           <p className={eyebrowClass}>PRIVACY / TRANSPARENCY & AI</p>
           <h2 className={`${pageTitleClass} mt-1`}>Gemini & Privacy</h2>
           <p className={pageSubtitleClass}>
-            Pre-configured Google AI assistant, human-in-the-loop proposals, and
-            verifiable Privacy Ledger.
+            {keyStatus?.configured
+              ? "Google AI assistant configured, human-in-the-loop proposals, and verifiable Privacy Ledger."
+              : "Privacy controls, optional Gemini API configuration, and verifiable Privacy Ledger."}
           </p>
         </div>
 
@@ -517,9 +521,13 @@ export default function GeminiSection({
           </div>
         </div>
 
+        <BrowserExtensionCard />
+
         <details className="border-t border-[#30363D] pt-3">
           <summary className="text-xs font-medium text-[#8B949E] cursor-pointer hover:text-[#E6EDF3] select-none">
-            Developer Options (Custom API Key Override)
+            {keyStatus?.configured
+              ? "Gemini API Key Configuration (Optional Override)"
+              : "Gemini API Key Setup (Required for Cloud Hybrid Features)"}
           </summary>
           <form
             onSubmit={handleSaveKey}
@@ -532,7 +540,7 @@ export default function GeminiSection({
                 htmlFor="gemini-api-key"
                 className={labelClass}
               >
-                Override Google AI Studio Key (encrypted via safeStorage)
+                Google AI Studio API Key (encrypted via safeStorage)
               </label>
               <div className="flex flex-wrap gap-2">
                 <input
@@ -541,7 +549,11 @@ export default function GeminiSection({
                   type={showKey ? "text" : "password"}
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="Optional override (already pre-configured)"
+                  placeholder={
+                    keyStatus?.configured
+                      ? "Optional override (API key configured)"
+                      : "AIza... paste your Gemini API key"
+                  }
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}

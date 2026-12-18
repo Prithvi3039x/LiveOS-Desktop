@@ -767,7 +767,7 @@ export default function ActivityPanel({
               onPointerUp={handleTimelinePointerUp}
               onPointerLeave={handleTimelinePointerUp}
               onClickCapture={handleTimelineClickCapture}
-              className="timeline-scroll flex w-full gap-1.5 py-0.5 cursor-grab active:cursor-grabbing select-none"
+              className="timeline-scroll flex w-full gap-1.5 py-1.5 px-1 cursor-grab active:cursor-grabbing select-none"
               role="group"
               aria-label="Today's chronological activity blocks"
             >
@@ -1053,7 +1053,7 @@ export default function ActivityPanel({
                   <span>LiveOS noticed something</span>
                 </span>
                 <span className="rounded bg-[#21262D] px-2 py-0.5 text-[10px] font-bold text-[#8B949E]">
-                  1 of {proposals.length}
+                  Showing {Math.min(2, proposals.length)} of {proposals.length}
                 </span>
               </div>
 

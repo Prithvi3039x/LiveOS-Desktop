@@ -21,6 +21,7 @@ export default function TaskBreakdownSection() {
   const [steps, setSteps] = useState<TaskStep[]>([]);
   const [newStepTitle, setNewStepTitle] = useState("");
   const [decomposing, setDecomposing] = useState(false);
+  const [movingStep, setMovingStep] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
   async function loadSteps(taskId: number) {
@@ -48,8 +49,14 @@ export default function TaskBreakdownSection() {
     window.liveOS.getTaskSteps(selectedTaskId).then((data) => {
       if (active) setSteps(data);
     });
+    const unsubPlan = window.liveOS.onActivePlanUpdate?.(() => {
+      window.liveOS.getTaskSteps(selectedTaskId).then((data) => {
+        if (active) setSteps(data);
+      });
+    });
     return () => {
       active = false;
+      unsubPlan?.();
     };
   }, [selectedTaskId]);
 
@@ -93,21 +100,26 @@ export default function TaskBreakdownSection() {
   }
 
   async function moveStep(index: number, direction: "up" | "down") {
-    if (!selectedTaskId) return;
+    if (!selectedTaskId || movingStep) return;
     const target = direction === "up" ? index - 1 : index + 1;
     if (target < 0 || target >= steps.length) return;
 
-    const orderedIds = steps.map((s) => s.id);
-    [orderedIds[index], orderedIds[target]] = [
-      orderedIds[target],
-      orderedIds[index],
-    ];
+    setMovingStep(true);
+    try {
+      const orderedIds = steps.map((s) => s.id);
+      [orderedIds[index], orderedIds[target]] = [
+        orderedIds[target],
+        orderedIds[index],
+      ];
 
-    const reordered = await window.liveOS.reorderTaskSteps(
-      selectedTaskId,
-      orderedIds
-    );
-    setSteps(reordered);
+      const reordered = await window.liveOS.reorderTaskSteps(
+        selectedTaskId,
+        orderedIds
+      );
+      setSteps(reordered);
+    } finally {
+      setMovingStep(false);
+    }
   }
 
   const selectedTask = tasks.find((t) => t.id === selectedTaskId);

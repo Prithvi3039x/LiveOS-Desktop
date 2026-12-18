@@ -17,7 +17,7 @@ export default function StepCheckInModal({
 }: StepCheckInModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [extendingMode, setExtendingMode] = useState(false);
-  const [customMinutes, setCustomMinutes] = useState<number>(10);
+  const [customMinutesText, setCustomMinutesText] = useState("10");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -41,11 +41,16 @@ export default function StepCheckInModal({
   async function handleDismiss() {
     if (!prompt || busy) return;
     setBusy(true);
+    setErrorMsg(null);
     try {
       await window.liveOS.dismissStepCheckIn?.(prompt.blockId);
       setExtendingMode(false);
-      setErrorMsg(null);
+      setCustomMinutesText("10");
       onResolved();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not dismiss check-in."
+      );
     } finally {
       setBusy(false);
     }
@@ -58,6 +63,7 @@ export default function StepCheckInModal({
     try {
       await window.liveOS.completeStepCheckIn?.(prompt.blockId);
       setExtendingMode(false);
+      setCustomMinutesText("10");
       onResolved();
     } catch (err) {
       setErrorMsg(
@@ -76,7 +82,7 @@ export default function StepCheckInModal({
     try {
       await window.liveOS.extendStepCheckIn?.(prompt.blockId, mins);
       setExtendingMode(false);
-      setCustomMinutes(10);
+      setCustomMinutesText("10");
       onResolved();
     } catch (err) {
       setErrorMsg(
@@ -87,10 +93,20 @@ export default function StepCheckInModal({
     }
   }
 
+  const parsedCustomMinutes = Math.max(
+    1,
+    Math.min(240, Math.round(Number(customMinutesText || 10) || 10))
+  );
+
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby="step-checkin-title"
+      onClose={() => {
+        setExtendingMode(false);
+        setCustomMinutesText("10");
+        setErrorMsg(null);
+      }}
       onCancel={(e) => {
         e.preventDefault();
         handleDismiss();
@@ -182,7 +198,7 @@ export default function StepCheckInModal({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                handleExtend(customMinutes);
+                handleExtend(parsedCustomMinutes);
               }}
               className="space-y-3"
             >
@@ -198,9 +214,9 @@ export default function StepCheckInModal({
                     key={mins}
                     type="button"
                     disabled={busy}
-                    onClick={() => setCustomMinutes(mins)}
+                    onClick={() => setCustomMinutesText(String(mins))}
                     className={
-                      customMinutes === mins
+                      parsedCustomMinutes === mins
                         ? `${buttonPrimary} py-1.5 px-3 text-xs`
                         : `${buttonSecondary} py-1.5 px-3 text-xs`
                     }
@@ -222,10 +238,8 @@ export default function StepCheckInModal({
                   type="number"
                   min={1}
                   max={240}
-                  value={customMinutes}
-                  onChange={(e) =>
-                    setCustomMinutes(Math.max(1, Number(e.target.value || 1)))
-                  }
+                  value={customMinutesText}
+                  onChange={(e) => setCustomMinutesText(e.target.value)}
                   className={`${inputClass} w-24 text-xs py-1.5`}
                 />
               </div>
@@ -246,7 +260,7 @@ export default function StepCheckInModal({
                 >
                   {busy
                     ? "Rescheduling..."
-                    : `Extend +${customMinutes}m & Reschedule`}
+                    : `Extend +${parsedCustomMinutes}m & Reschedule`}
                 </button>
               </div>
             </form>

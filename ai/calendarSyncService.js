@@ -805,7 +805,16 @@ async function syncIcsFeed({ fetchFn = globalThis.fetch } = {}) {
 
   try {
     const validatedUrl = validateRemoteIcsUrl(rawUrl);
-    const res = await fetchWithTimeout(validatedUrl, { method: "GET" }, { fetchFn });
+    const res = await fetchWithTimeout(
+      validatedUrl,
+      { method: "GET", redirect: "manual" },
+      { fetchFn }
+    );
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(
+        "Calendar feed redirects are blocked for security — use the direct HTTPS URL."
+      );
+    }
     if (!res.ok) {
       throw new Error(`Calendar feed returned HTTP ${res.status}.`);
     }

@@ -187,9 +187,6 @@ export default function ConstraintsSection() {
     setConstraints(data);
     if (status) {
       setCalStatus(status);
-      if (status.provider === "ics_url" || status.provider === "ics_file") {
-        setSyncMethodTab("ics");
-      }
     }
   }
 
@@ -216,6 +213,9 @@ export default function ConstraintsSection() {
       }
       if (res?.status) {
         setCalStatus(res.status);
+        if (!res.ok && res.status.lastSyncError) {
+          setSyncNotice(null);
+        }
       }
     });
 
@@ -309,6 +309,12 @@ export default function ConstraintsSection() {
 
   async function handleDelete(id: number) {
     await window.liveOS.deleteConstraint(id);
+    if (editingId === id) {
+      setEditingId(null);
+      setForm(emptyForm);
+      setIsAllDay(false);
+      setShowForm(false);
+    }
     load();
   }
 

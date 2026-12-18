@@ -4,6 +4,20 @@ const WebSocket = require("ws");
 const BRIDGE_HOST = "127.0.0.1";
 const BRIDGE_PORT = 32145;
 const COMMAND_TIMEOUT_MS = 2500;
+const VALID_CATEGORIES = new Set([
+  "development",
+  "education",
+  "research",
+  "entertainment",
+  "productivity",
+  "communication",
+  "other",
+]);
+
+function isTrustedBridgeOrigin(origin) {
+  if (!origin) return true;
+  return /^(chrome-extension|moz-extension|extension):\/\//i.test(String(origin).trim());
+}
 
 let currentBrowserContext = null;
 let wss = null;
@@ -46,7 +60,7 @@ function sanitizeNanoClassification(raw) {
   if (!raw || typeof raw !== "object") return null;
   const category = String(raw.category || "").toLowerCase();
   const confidence = Number(raw.confidence ?? 0);
-  if (!category || Number.isNaN(confidence)) return null;
+  if (!VALID_CATEGORIES.has(category) || Number.isNaN(confidence)) return null;
   return {
     category,
     confidence: Math.max(0, Math.min(1, confidence)),
@@ -61,6 +75,7 @@ function startBrowserBridge(onUpdate = null) {
   wss = new WebSocket.Server({
     host: BRIDGE_HOST,
     port: BRIDGE_PORT,
+    verifyClient: ({ origin }) => isTrustedBridgeOrigin(origin),
   });
 
   wss.on("listening", () => {
@@ -73,6 +88,10 @@ function startBrowserBridge(onUpdate = null) {
 
   wss.on("connection", (ws) => {
     console.log("Browser extension connected.");
+
+    ws.on("error", (err) => {
+      console.warn("Browser extension socket error:", err.message);
+    });
 
     ws.on("message", (message) => {
       try {
@@ -98,16 +117,18 @@ function startBrowserBridge(onUpdate = null) {
         const tabId = Number.isInteger(parsed.tabId) && parsed.tabId >= 0 ? parsed.tabId : null;
         const windowId =
           Number.isInteger(parsed.windowId) && parsed.windowId >= 0 ? parsed.windowId : null;
+        const rawTs = Number(parsed.timestamp);
+        const safeTimestamp = Number.isFinite(rawTs) && rawTs > 0 ? rawTs : Date.now();
 
         activeContextSocket = ws;
         currentBrowserContext = {
-          browser: String(parsed.browser || "Chrome"),
+          browser: String(parsed.browser || "Chrome").slice(0, 60),
           tabId,
           windowId,
-          domain: String(parsed.domain || ""),
-          title: String(parsed.title || ""),
+          domain: String(parsed.domain || "").slice(0, 180),
+          title: String(parsed.title || "").slice(0, 300),
           incognito: Boolean(parsed.incognito),
-          timestamp: Number(parsed.timestamp || Date.now()),
+          timestamp: safeTimestamp,
           nanoClassification: sanitizeNanoClassification(parsed.nanoClassification),
         };
 
@@ -123,6 +144,7 @@ function startBrowserBridge(onUpdate = null) {
       resolvePendingForSocket(ws, "Browser extension disconnected.");
       if (activeContextSocket === ws) {
         activeContextSocket = null;
+        currentBrowserContext = null;
       }
       if (wss && wss.clients.size === 0) {
         currentBrowserContext = null;
@@ -196,6 +218,16 @@ function getBrowserContext() {
   return currentBrowserContext;
 }
 
+function getBridgeStatus() {
+  const clientCount = wss ? wss.clients.size : 0;
+  return {
+    listening: Boolean(wss),
+    connected: clientCount > 0,
+    clientCount,
+    browser: currentBrowserContext?.browser || null,
+  };
+}
+
 function closeBrowserBridge() {
   resolvePendingForSocket(null, "Browser bridge closed.");
   if (!wss) {
@@ -205,6 +237,13 @@ function closeBrowserBridge() {
     return;
   }
   try {
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // Ignore terminate error
+      }
+    }
     wss.close();
   } catch (err) {
     console.error("Failed to close Browser Bridge:", err.message);
@@ -218,6 +257,7 @@ function closeBrowserBridge() {
 module.exports = {
   startBrowserBridge,
   getBrowserContext,
+  getBridgeStatus,
   sendBrowserCommand,
   closeBrowserTab,
   closeBrowserBridge,

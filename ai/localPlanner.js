@@ -102,16 +102,9 @@ function buildLocalDayPlan({
     energyByWindow[pref.timeOfDay] = pref.energyLevel;
   }
 
-  const blocked = [];
-  for (const c of filterConstraintsForDate(constraints)) {
-    const start = parseTimeToMinutes(c.startTime);
-    const end = parseTimeToMinutes(c.endTime);
-    if (start !== null && end !== null && end > start) {
-      blocked.push({ start, end });
-    }
-  }
+  const blocked = buildBlockedRanges(constraints);
 
-  const startMinute = Math.max(8 * 60, Math.min(20 * 60, Number(currentHour || 9) * 60));
+  const startMinute = Math.max(8 * 60, Math.min(20 * 60, Number(currentHour ?? 9) * 60));
   const endOfDay = 22 * 60;
   let cursor = startMinute;
   const blocks = [];
@@ -270,20 +263,12 @@ function computeGoalFeasibility({
   const dayEndMin = 22 * 60;
   const totalDayWindowMins = dayEndMin - dayStartMin; // 840m (14h)
 
-  const constraintIntervals = [];
-  for (const c of filterConstraintsForDate(constraints)) {
-    const s = parseTimeToMinutes(c.startTime);
-    const e = parseTimeToMinutes(c.endTime);
-    if (s !== null && e !== null && e > s) {
-      const clampedStart = Math.max(dayStartMin, s);
-      const clampedEnd = Math.min(dayEndMin, e);
-      if (clampedEnd > clampedStart) {
-        constraintIntervals.push({ start: clampedStart, end: clampedEnd });
-      }
-    }
-  }
-
-  const mergedConstraints = mergeIntervals(constraintIntervals);
+  const mergedConstraints = buildBlockedRanges(constraints)
+    .map((iv) => ({
+      start: Math.max(dayStartMin, iv.start),
+      end: Math.min(dayEndMin, iv.end),
+    }))
+    .filter((iv) => iv.end > iv.start);
   const constrainedMinutesPerDay = mergedConstraints.reduce(
     (sum, iv) => sum + (iv.end - iv.start),
     0
@@ -300,7 +285,7 @@ function computeGoalFeasibility({
   );
 
   // Remaining focus hours left today based on currentHour
-  const nowMin = Math.max(dayStartMin, Math.min(dayEndMin, Number(currentHour || 9) * 60));
+  const nowMin = Math.max(dayStartMin, Math.min(dayEndMin, Number(currentHour ?? 9) * 60));
   let blockedRemainingToday = 0;
   for (const iv of mergedConstraints) {
     const s = Math.max(nowMin, iv.start);
@@ -340,20 +325,21 @@ function computeGoalFeasibility({
   if (goalDraft.deadline && /^\d{4}-\d{2}-\d{2}$/.test(String(goalDraft.deadline).trim())) {
     hasExplicitDeadline = true;
     const [yy, mm, dd] = String(goalDraft.deadline).trim().split("-").map(Number);
-    const deadlineEnd = new Date(yy, mm - 1, dd, 23, 59, 59);
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const diffDays = Math.floor((deadlineEnd.getTime() - todayStart.getTime()) / 86400000) + 1;
+    const now = new Date();
+    const deadlineUtc = Date.UTC(yy, mm - 1, dd);
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const diffDays = Math.round((deadlineUtc - todayUtc) / 86400000) + 1;
     daysAvailable = Math.max(1, diffDays);
   } else if (requiredHours > Math.max(2, dailyAvailableHours)) {
     daysAvailable = Math.max(1, Math.ceil(requiredHours / Math.max(1.5, dailyAvailableHours)));
   }
 
+  const firstDayHours =
+    daysAvailable === 1 || todayRemainingFocusHours > 0.5
+      ? todayRemainingFocusHours
+      : dailyAvailableHours;
   const availableHours = Number(
-    (
-      (todayRemainingFocusHours > 0.5 ? todayRemainingFocusHours : dailyAvailableHours) +
-      Math.max(0, daysAvailable - 1) * dailyAvailableHours
-    ).toFixed(1)
+    (firstDayHours + Math.max(0, daysAvailable - 1) * dailyAvailableHours).toFixed(1)
   );
 
   const trackedProdSec = Number(recentAnalytics?.totals?.productiveSeconds || 0);
@@ -548,7 +534,9 @@ function buildBlockedRanges(constraints = [], extraLockedBlocks = []) {
   for (const c of filterConstraintsForDate(constraints)) {
     const start = parseTimeToMinutes(c.startTime);
     const end = parseTimeToMinutes(c.endTime);
-    if (start !== null && end !== null && end > start) {
+    if (start === null && end === null) {
+      ranges.push({ start: 0, end: 24 * 60 });
+    } else if (start !== null && end !== null && end > start) {
       ranges.push({ start, end });
     }
   }
@@ -610,7 +598,7 @@ function buildLocalGuidedPlan({
         ];
 
   const blocked = buildBlockedRanges(constraints);
-  const rawStart = roundUpToFiveMinutes(Number(currentHour || 9) * 60);
+  const rawStart = roundUpToFiveMinutes(Number(currentHour ?? 9) * 60);
   const startCursor = rawStart >= 21 * 60 ? 8 * 60 + 30 : Math.max(8 * 60, rawStart);
   const endOfDay = 22 * 60 + 30;
   let cursor = startCursor;
@@ -682,7 +670,7 @@ function buildLocalReplan({
   const nowMinutes = roundUpToFiveMinutes(
     new Date().getHours() === Number(currentHour)
       ? new Date().getHours() * 60 + new Date().getMinutes()
-      : Number(currentHour || 9) * 60
+      : Number(currentHour ?? 9) * 60
   );
   let cursor = nowMinutes >= 21 * 60 + 30 ? 8 * 60 + 30 : Math.max(8 * 60, nowMinutes);
   const endOfDay = 23 * 60;
@@ -800,7 +788,10 @@ function extendBlockWithGapPreservation({
     clockBaseline !== null ? Math.max(origTargetEnd, clockBaseline) : origTargetEnd;
   const nextTargetEnd = Math.min(23 * 60 + 59, endBaseline + safeExtend);
 
-  const blocked = buildBlockedRanges(constraints);
+  const lockedAfterTarget = blocks
+    .slice(targetIdx + 1)
+    .filter((b) => b.status === "completed" || b.status === "skipped");
+  const blocked = buildBlockedRanges(constraints, lockedAfterTarget);
   const endOfDay = 23 * 60 + 59;
 
   const updatedTarget = {
@@ -816,26 +807,32 @@ function extendBlockWithGapPreservation({
 
   for (let i = targetIdx + 1; i < blocks.length; i += 1) {
     const b = blocks[i];
+    const origStart = parseTimeToMinutes(b.startTime ?? b.start_time) ?? prevOrigEnd;
+    const origEnd = parseTimeToMinutes(b.endTime ?? b.end_time) ?? origStart + 30;
     if (b.status === "completed" || b.status === "skipped") {
+      prevOrigEnd = origEnd;
       continue;
     }
 
-    const origStart = parseTimeToMinutes(b.startTime ?? b.start_time) ?? prevOrigEnd;
-    const origEnd = parseTimeToMinutes(b.endTime ?? b.end_time) ?? origStart + 30;
     const duration = Math.max(5, origEnd - origStart);
     const gapFromPrev = Math.max(0, origStart - prevOrigEnd);
 
-    let nextStart = Math.min(endOfDay - duration, cursor + gapFromPrev);
-    if (nextStart < cursor) nextStart = cursor;
-
+    let nextStart = cursor + gapFromPrev;
+    let fits = false;
     while (nextStart + duration <= endOfDay) {
       const collision = blocked.find((r) => nextStart < r.end && nextStart + duration > r.start);
-      if (!collision) break;
-      if (collision.end + duration > endOfDay) break;
+      if (!collision) {
+        fits = true;
+        break;
+      }
       nextStart = collision.end;
     }
 
-    const nextEnd = Math.min(endOfDay, nextStart + duration);
+    if (!fits) {
+      break;
+    }
+
+    const nextEnd = nextStart + duration;
     updatedBlocks.push({
       id: b.id,
       startTime: formatMinutesToHHMM(nextStart),

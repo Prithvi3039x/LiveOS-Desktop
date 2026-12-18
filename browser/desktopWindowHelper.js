@@ -13,7 +13,7 @@ function buildWin32SwitchScript({ distractHwnd = null, workHwnd = null } = {}) {
   }
 
   const lines = [
-    '$sig = \'[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);\';',
+    '$sig = \'[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);\';',
     "$w = Add-Type -MemberDefinition $sig -Name Win32FocusSwitch -Namespace LiveOS -PassThru;",
   ];
 
@@ -24,7 +24,7 @@ function buildWin32SwitchScript({ distractHwnd = null, workHwnd = null } = {}) {
   }
   if (validWork) {
     lines.push(
-      `if ($w::IsWindow([IntPtr]${validWork})) { $null = $w::ShowWindowAsync([IntPtr]${validWork}, 9); if ($w::SetForegroundWindow([IntPtr]${validWork})) { Write-Output 'FOCUSED' } };`
+      `if ($w::IsWindow([IntPtr]${validWork})) { if ($w::IsIconic([IntPtr]${validWork})) { $null = $w::ShowWindowAsync([IntPtr]${validWork}, 9) }; if ($w::SetForegroundWindow([IntPtr]${validWork})) { Write-Output 'FOCUSED' } };`
     );
   }
 
@@ -36,7 +36,7 @@ function switchBackToWorkWindow({
   workHwnd = null,
   platform = process.platform,
   execFileFn = execFile,
-  timeoutMs = 2500,
+  timeoutMs = 5000,
 } = {}) {
   if (platform !== "win32") {
     return Promise.resolve({

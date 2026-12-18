@@ -40,6 +40,9 @@ test("renderer respects Electron sandbox isolation and Figma section navigation 
   assert.ok(widgetSrc.includes("STEP TIME REACHED"));
   assert.ok(checkInModalSrc.includes("completeStepCheckIn"));
   assert.ok(checkInModalSrc.includes("extendStepCheckIn"));
+  const geminiSrc = fs.readFileSync(path.join(srcDir, "components", "GeminiSection.tsx"), "utf8");
+  assert.ok(geminiSrc.includes("BrowserExtensionCard"));
+  assert.ok(onboardingSrc.includes("BrowserExtensionCard"));
 
   // Confirm all 8 navigation sections exist in both Sidebar and App.tsx
   const expectedSections = [

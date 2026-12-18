@@ -181,24 +181,36 @@ export default function FloatingWidget() {
 
   async function handleOpenApp() {
     setExpanded(false);
-    await window.liveOS.openMainApp?.();
+    try {
+      await window.liveOS.openMainApp?.();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not open LiveOS.");
+    }
   }
 
   async function handleSnooze(durationMinutes: number) {
     if (!focusState?.targetKey) return;
-    const next = await window.liveOS.snoozeFocusTarget?.(
-      focusState.targetKey,
-      durationMinutes
-    );
-    if (next) {
-      setFocusState(next);
+    try {
+      const next = await window.liveOS.snoozeFocusTarget?.(
+        focusState.targetKey,
+        durationMinutes
+      );
+      if (next) {
+        setFocusState(next);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not snooze.");
     }
   }
 
   async function handleStopFocus() {
     setActionError(null);
-    const next = await window.liveOS.stopFocus();
-    setFocusState(next);
+    try {
+      const next = await window.liveOS.stopFocus();
+      setFocusState(next);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not stop Focus.");
+    }
   }
 
   async function handleCloseDistractionTab() {
@@ -297,6 +309,9 @@ export default function FloatingWidget() {
           onPointerMove={handlePointerMove}
           onPointerUp={() => handlePointerUp(true)}
           onPointerCancel={() => handlePointerUp(false)}
+          onClick={(e) => {
+            if (e.detail === 0) toggleExpanded(true);
+          }}
           title={`LiveOS — ${statusText}${currentActivity?.app ? ` (${currentActivity.app})` : ""} · ${savesToday} avoided today. Click to inspect or drag to move.`}
           aria-label="LiveOS Floating Status Orb"
           style={{
@@ -344,7 +359,7 @@ export default function FloatingWidget() {
         }}
         className="w-full h-full rounded-xl border bg-[#161B22] text-[#E6EDF3] shadow-2xl p-3 flex flex-col justify-between gap-2"
       >
-        {/* Draggable header */}
+        {/* Header */}
         <header
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -398,11 +413,16 @@ export default function FloatingWidget() {
                 disabled={actionBusy}
                 onClick={async () => {
                   setActionBusy(true);
+                  setActionError(null);
                   try {
                     await window.liveOS.completeStepCheckIn?.(
                       stepCheckIn.blockId
                     );
                     setStepCheckIn(null);
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error ? err.message : "Could not complete step."
+                    );
                   } finally {
                     setActionBusy(false);
                   }
@@ -417,12 +437,17 @@ export default function FloatingWidget() {
                 disabled={actionBusy}
                 onClick={async () => {
                   setActionBusy(true);
+                  setActionError(null);
                   try {
                     await window.liveOS.extendStepCheckIn?.(
                       stepCheckIn.blockId,
                       10
                     );
                     setStepCheckIn(null);
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error ? err.message : "Could not extend step."
+                    );
                   } finally {
                     setActionBusy(false);
                   }
@@ -554,8 +579,8 @@ export default function FloatingWidget() {
         )}
 
         {/* Live current window */}
-        <div className="rounded-lg border border-[#30363D] bg-[#0D1117] px-2.5 py-2 space-y-1 min-w-0">
-          <div className="flex items-center justify-between gap-2">
+        <div className="rounded-lg border border-[#30363D] bg-[#0D1117] px-2.5 py-2 space-y-1 min-w-0 flex-1 overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#58A6FF]">
               NOW ACTIVE
             </span>
