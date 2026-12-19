@@ -168,6 +168,97 @@ async function buildGuidedPlan({
   };
 }
 
+function reconcileReplannedBlocks(sanitizedBlocks = [], pendingBlocks = []) {
+  const remaining = pendingBlocks.map((b, idx) => ({ block: b, idx }));
+  const consumed = new Set();
+
+  const takeMatch = (candidate) => {
+    const candStepId = Number(candidate.stepId ?? candidate.step_id ?? 0);
+    if (Number.isInteger(candStepId) && candStepId > 0) {
+      const byStep = remaining.find(
+        (entry) =>
+          !consumed.has(entry.idx) &&
+          Number(entry.block.stepId ?? entry.block.step_id ?? 0) === candStepId
+      );
+      if (byStep) {
+        consumed.add(byStep.idx);
+        return byStep.block;
+      }
+    }
+    const candTitle = String(candidate.title || "")
+      .trim()
+      .toLowerCase();
+    if (candTitle) {
+      const byTitle = remaining.find(
+        (entry) =>
+          !consumed.has(entry.idx) &&
+          String(entry.block.title || "")
+            .trim()
+            .toLowerCase() === candTitle
+      );
+      if (byTitle) {
+        consumed.add(byTitle.idx);
+        return byTitle.block;
+      }
+    }
+    return null;
+  };
+
+  const merged = sanitizedBlocks.map((b) => {
+    const matched = takeMatch(b);
+    if (!matched) return b;
+    const priorSeconds = Math.max(0, Number(matched.actualSeconds ?? matched.actual_seconds ?? 0));
+    const currentSeconds = Math.max(0, Number(b.actualSeconds ?? b.actual_seconds ?? 0));
+    return {
+      ...b,
+      taskId: b.taskId ?? matched.taskId ?? matched.task_id ?? null,
+      stepId: b.stepId ?? matched.stepId ?? matched.step_id ?? null,
+      status: matched.status === "in_progress" ? "in_progress" : "pending",
+      actualSeconds: Math.max(currentSeconds, priorSeconds),
+    };
+  });
+
+  // Preserve any pending/in_progress blocks omitted by Gemini or beyond its slice
+  const unmatched = remaining
+    .filter((entry) => !consumed.has(entry.idx))
+    .map((entry) => entry.block);
+  if (unmatched.length > 0) {
+    let rollingMin = merged.reduce((maxEnd, b) => {
+      const parsed = localPlanner.parseTimeToMinutes(b.endTime);
+      return parsed !== null && parsed > maxEnd ? parsed : maxEnd;
+    }, 9 * 60);
+
+    for (const omitted of unmatched) {
+      const origStart = localPlanner.parseTimeToMinutes(omitted.startTime ?? omitted.start_time);
+      const origEnd = localPlanner.parseTimeToMinutes(omitted.endTime ?? omitted.end_time);
+      const duration =
+        origStart !== null && origEnd !== null && origEnd > origStart ? origEnd - origStart : 30;
+      const nextStart =
+        origStart !== null && origStart >= rollingMin
+          ? origStart
+          : Math.min(23 * 60 + 54, rollingMin);
+      const nextEnd = Math.min(23 * 60 + 59, Math.max(nextStart + 5, nextStart + duration));
+      rollingMin = Math.min(23 * 60 + 54, nextEnd);
+
+      merged.push({
+        taskId: omitted.taskId ?? omitted.task_id ?? null,
+        stepId: omitted.stepId ?? omitted.step_id ?? null,
+        title: String(omitted.title || "Focus block")
+          .trim()
+          .slice(0, 160),
+        startTime: localPlanner.formatMinutesToHHMM(nextStart),
+        endTime: localPlanner.formatMinutesToHHMM(nextEnd),
+        energyMatch: omitted.energyMatch ?? omitted.energy_match ?? "Balanced",
+        reason: omitted.reason || "Preserved from original plan during replan",
+        status: omitted.status === "in_progress" ? "in_progress" : "pending",
+        actualSeconds: Math.max(0, Number(omitted.actualSeconds ?? omitted.actual_seconds ?? 0)),
+      });
+    }
+  }
+
+  return merged;
+}
+
 async function replanRemaining({
   planId = null,
   currentHour = null,
@@ -219,8 +310,9 @@ async function replanRemaining({
     targetPlan.taskId ?? null,
     validStepIds
   );
+  const reconciled = reconcileReplannedBlocks(sanitized, pendingBlocks);
 
-  return planRepository.replacePendingBlocks(targetPlan.id, sanitized, {
+  return planRepository.replacePendingBlocks(targetPlan.id, reconciled, {
     summary: replanned.summary || targetPlan.summary,
     source: replanned.source || targetPlan.source,
   });

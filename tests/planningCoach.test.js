@@ -137,3 +137,63 @@ test("planningCoach clarifies goals, builds constraint-safe guided plans, replan
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("planningCoach.replanRemaining preserves blocks omitted beyond Gemini slice and keeps in_progress state", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "liveos-coach-slice-"));
+  const geminiGateway = require("../ai/geminiGateway");
+  const origReplan = geminiGateway.replanRemainingWithGemini;
+
+  try {
+    initDatabase(path.join(tmpDir, "test.db"));
+    const task = planningRepo.createTask({ title: "Large 12-block sprint" });
+    const blocks = Array.from({ length: 12 }, (_, idx) => ({
+      taskId: task.id,
+      title: `Sprint Block ${idx + 1}`,
+      startTime: `${String(8 + idx).padStart(2, "0")}:00`,
+      endTime: `${String(8 + idx).padStart(2, "0")}:30`,
+      status: idx === 0 ? "in_progress" : "pending",
+    }));
+    const saved = planRepo.savePlan({
+      taskId: task.id,
+      summary: "12 blocks",
+      source: "local",
+      blocks,
+    });
+    planRepo.incrementBlockSeconds(saved.blocks[0].id, 420);
+
+    // Simulate Gemini returning only the first 2 blocks
+    geminiGateway.replanRemainingWithGemini = async () => ({
+      summary: "Partial AI replan",
+      source: "gemini:test",
+      blocks: [
+        {
+          task_id: task.id,
+          title: "Sprint Block 1",
+          start_time: "13:00",
+          end_time: "13:30",
+          energy_match: "High",
+          reason: "Continue active block",
+        },
+        {
+          task_id: task.id,
+          title: "Sprint Block 2",
+          start_time: "13:40",
+          end_time: "14:10",
+          energy_match: "Medium",
+          reason: "Next block",
+        },
+      ],
+    });
+
+    const replanned = await planningCoach.replanRemaining({ planId: saved.id, currentHour: 13 });
+    assert.strictEqual(replanned.blocks.length, 12);
+    assert.strictEqual(replanned.blocks[0].status, "in_progress");
+    assert.strictEqual(replanned.blocks[0].actualSeconds, 420);
+    assert.strictEqual(replanned.blocks[11].title, "Sprint Block 12");
+    assert.strictEqual(replanned.blocks[11].status, "pending");
+  } finally {
+    geminiGateway.replanRemainingWithGemini = origReplan;
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

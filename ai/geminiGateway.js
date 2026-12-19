@@ -941,14 +941,14 @@ async function replanRemainingWithGemini({
   const model = settings.fastModel || "gemini-3.5-flash-lite";
   const payloadForLedger = {
     currentHour,
-    pendingBlocks: pendingBlocks.slice(0, 10).map((b) => ({
+    pendingBlocks: pendingBlocks.slice(0, 30).map((b) => ({
       task_id: b.taskId ?? b.task_id ?? null,
       step_id: b.stepId ?? b.step_id ?? null,
       title: cleanText(b.title || "").cleaned.slice(0, 100),
       previous_start: b.startTime ?? b.start_time,
       previous_end: b.endTime ?? b.end_time,
     })),
-    lockedCompletedBlocks: (lockedBlocks || []).slice(0, 10).map((b) => ({
+    lockedCompletedBlocks: (lockedBlocks || []).slice(0, 20).map((b) => ({
       startTime: b.startTime ?? b.start_time,
       endTime: b.endTime ?? b.end_time,
     })),

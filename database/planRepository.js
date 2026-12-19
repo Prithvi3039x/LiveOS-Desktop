@@ -540,30 +540,60 @@ function replacePendingBlocks(planId, newBlocks = [], { summary = null, source =
     const priorPending = db
       .prepare(
         `
-        SELECT step_id, title, actual_seconds
+        SELECT id, step_id, title, status, actual_seconds
         FROM plan_blocks
         WHERE plan_id = ? AND status IN ('pending', 'in_progress')
       `
       )
       .all(id);
-    const priorByStepId = new Map();
-    const priorByTitle = new Map();
-    for (const row of priorPending) {
-      const secs = Math.max(0, Number(row.actual_seconds || 0));
-      if (secs <= 0) continue;
-      if (row.step_id) priorByStepId.set(Number(row.step_id), secs);
-      if (row.title) priorByTitle.set(String(row.title).trim().toLowerCase(), secs);
-    }
+    const consumedPriorIds = new Set();
 
-    const enrichedBlocks = (newBlocks || []).map((b) => {
-      const existingSecs = Math.max(0, Number(b.actualSeconds ?? b.actual_seconds ?? 0));
-      if (existingSecs > 0) return b;
+    const findPriorRow = (b) => {
       const sid = Number(b.stepId ?? b.step_id ?? 0);
+      if (Number.isInteger(sid) && sid > 0) {
+        const match = priorPending.find(
+          (row) => !consumedPriorIds.has(row.id) && Number(row.step_id || 0) === sid
+        );
+        if (match) {
+          consumedPriorIds.add(match.id);
+          return match;
+        }
+      }
       const tKey = String(b.title || "")
         .trim()
         .toLowerCase();
-      const carried = (sid > 0 ? priorByStepId.get(sid) : 0) || priorByTitle.get(tKey) || 0;
-      return carried > 0 ? { ...b, actualSeconds: carried } : b;
+      if (tKey) {
+        const match = priorPending.find(
+          (row) =>
+            !consumedPriorIds.has(row.id) &&
+            String(row.title || "")
+              .trim()
+              .toLowerCase() === tKey
+        );
+        if (match) {
+          consumedPriorIds.add(match.id);
+          return match;
+        }
+      }
+      return null;
+    };
+
+    const enrichedBlocks = (newBlocks || []).map((b) => {
+      const prior = findPriorRow(b);
+      if (!prior) return b;
+      const existingSecs = Math.max(0, Number(b.actualSeconds ?? b.actual_seconds ?? 0));
+      const priorSecs = Math.max(0, Number(prior.actual_seconds || 0));
+      const preservedStatus =
+        b.status === "completed" || b.status === "skipped" || b.status === "in_progress"
+          ? b.status
+          : prior.status === "in_progress"
+            ? "in_progress"
+            : b.status || "pending";
+      return {
+        ...b,
+        status: preservedStatus,
+        actualSeconds: Math.max(existingSecs, priorSecs),
+      };
     });
 
     db.prepare(

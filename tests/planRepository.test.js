@@ -113,3 +113,34 @@ test("planRepository repairs missing or empty startTime on write and read", () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("planRepository.replacePendingBlocks preserves in_progress status and actualSeconds without double-matching duplicates", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "liveos-plan-replan-"));
+  try {
+    initDatabase(path.join(tmpDir, "test.db"));
+    const task = planningRepo.createTask({ title: "Preserve replan state" });
+    const plan = planRepo.savePlan({
+      taskId: task.id,
+      summary: "State check",
+      source: "local",
+      blocks: [
+        { taskId: task.id, title: "Deep work", startTime: "09:00", endTime: "09:30" },
+        { taskId: task.id, title: "Deep work", startTime: "09:40", endTime: "10:10" },
+      ],
+    });
+    planRepo.updatePlanBlock(plan.blocks[0].id, { status: "in_progress" });
+    planRepo.incrementBlockSeconds(plan.blocks[0].id, 300);
+
+    const updated = planRepo.replacePendingBlocks(plan.id, [
+      { taskId: task.id, title: "Deep work", startTime: "11:00", endTime: "11:30" },
+      { taskId: task.id, title: "Deep work", startTime: "11:40", endTime: "12:10" },
+    ]);
+    assert.strictEqual(updated.blocks[0].status, "in_progress");
+    assert.strictEqual(updated.blocks[0].actualSeconds, 300);
+    assert.strictEqual(updated.blocks[1].status, "pending");
+    assert.strictEqual(updated.blocks[1].actualSeconds, 0);
+  } finally {
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
