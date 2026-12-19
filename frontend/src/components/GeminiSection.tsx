@@ -8,6 +8,7 @@ import type {
   WeeklyReview,
 } from "../types/liveOS";
 import BrowserExtensionCard from "./BrowserExtensionCard";
+import DesktopAppSettingsCard from "./DesktopAppSettingsCard";
 import { DownloadIcon, ModelBadge, SparkleIcon } from "./FigmaPrimitives";
 import {
   buttonDanger,
@@ -522,6 +523,7 @@ export default function GeminiSection({
         </div>
 
         <BrowserExtensionCard />
+        <DesktopAppSettingsCard />
 
         <details className="border-t border-[#30363D] pt-3">
           <summary className="text-xs font-medium text-[#8B949E] cursor-pointer hover:text-[#E6EDF3] select-none">

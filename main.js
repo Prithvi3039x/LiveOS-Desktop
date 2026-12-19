@@ -1569,6 +1569,50 @@ function registerIpcHandlers() {
     };
   });
 
+  function readStartupSetting() {
+    const supported = process.platform === "win32" || process.platform === "darwin";
+    const packaged = Boolean(app.isPackaged);
+    if (supported && packaged) {
+      try {
+        const login = app.getLoginItemSettings({ path: process.execPath });
+        return {
+          openAtLogin: Boolean(login?.openAtLogin),
+          supported,
+          packaged,
+        };
+      } catch {
+        // Fallback to stored preference if OS query fails
+      }
+    }
+    const settings = keyStore.loadSettings();
+    return {
+      openAtLogin: Boolean(settings.launchAtLogin),
+      supported,
+      packaged,
+    };
+  }
+
+  ipcMain.handle("get-startup-setting", (event) => {
+    assertTrustedIpcSender(event);
+    return readStartupSetting();
+  });
+
+  ipcMain.handle("set-startup-setting", (event, enabled) => {
+    assertTrustedIpcSender(event);
+    const openAtLogin = Boolean(enabled);
+    const supported = process.platform === "win32" || process.platform === "darwin";
+    const packaged = Boolean(app.isPackaged);
+    if (supported && packaged) {
+      app.setLoginItemSettings({
+        openAtLogin,
+        path: process.execPath,
+        args: [],
+      });
+    }
+    keyStore.saveSettings({ launchAtLogin: openAtLogin });
+    return readStartupSetting();
+  });
+
   ipcMain.handle("get-work-blocks", () => workBlockRepository.getWorkBlocks(50));
   ipcMain.handle("rebuild-work-blocks", () => rebuildWorkBlocksAndPropose());
 

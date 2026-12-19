@@ -123,6 +123,11 @@ contextBridge.exposeInMainWorld("liveOS", {
   openMainApp: () => ipcRenderer.invoke("open-main-app"),
   getExtensionStatus: () => ipcRenderer.invoke("get-extension-status"),
   openExtensionFolder: () => ipcRenderer.invoke("open-extension-folder"),
+  getStartupSetting: () => ipcRenderer.invoke("get-startup-setting"),
+  setStartupSetting: (openAtLogin) =>
+    ipcRenderer.invoke("set-startup-setting", Boolean(openAtLogin)),
+  getStartupSetting: () => ipcRenderer.invoke("get-startup-setting"),
+  setStartupSetting: (openAtLogin) => ipcRenderer.invoke("set-startup-setting", Boolean(openAtLogin)),
   onKeyStatusUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("key-status-updated", handler);

@@ -230,6 +230,12 @@ export type OpenExtensionFolderResult = {
   path: string;
 };
 
+export type StartupSettingStatus = {
+  openAtLogin: boolean;
+  supported: boolean;
+  packaged: boolean;
+};
+
 export type KeyStatus = {
   configured: boolean;
   source: "safeStorage" | "session_memory" | "bundled_env" | "env" | "none";
@@ -581,6 +587,8 @@ type LiveOSApi = {
   openMainApp?: () => Promise<void>;
   getExtensionStatus?: () => Promise<BrowserExtensionStatus>;
   openExtensionFolder?: () => Promise<OpenExtensionFolderResult>;
+  getStartupSetting?: () => Promise<StartupSettingStatus>;
+  setStartupSetting?: (openAtLogin: boolean) => Promise<StartupSettingStatus>;
   onKeyStatusUpdate?: (callback: (status: KeyStatus) => void) => () => void;
 };
 

@@ -103,6 +103,8 @@ test("preload.js exposes complete liveOS bridge with invoke channels and cleanup
     "openMainApp",
     "getExtensionStatus",
     "openExtensionFolder",
+    "getStartupSetting",
+    "setStartupSetting",
   ];
   for (const method of expectedMethods) {
     assert.strictEqual(typeof exposedApi[method], "function", `Missing preload method: ${method}`);
