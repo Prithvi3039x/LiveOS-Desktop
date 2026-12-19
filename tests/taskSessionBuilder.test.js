@@ -69,3 +69,38 @@ test("taskSessionBuilder splits blocks after long unrelated diversions", () => {
   assert.strictEqual(blocks[0].dominantCategory, "development");
   assert.strictEqual(blocks[1].dominantCategory, "entertainment");
 });
+
+test("taskSessionBuilder does not merge unrelated browser sessions across large gaps or mixed categories", () => {
+  const now = Date.now();
+  const blocks = builder.buildSessions([
+    {
+      id: 20,
+      app: "Google Chrome",
+      title: "React Docs Hooks",
+      category: "development",
+      startTime: new Date(now).toISOString(),
+      endTime: new Date(now + 1_200_000).toISOString(),
+      duration: 1200,
+    },
+    {
+      id: 21,
+      app: "Google Chrome",
+      title: "Terraform State Backend",
+      category: "development",
+      startTime: new Date(now + 1_200_000 + 2 * 3_600_000).toISOString(),
+      endTime: new Date(now + 2_400_000 + 2 * 3_600_000).toISOString(),
+      duration: 1200,
+    },
+    {
+      id: 22,
+      app: "Brave",
+      title: "World Cup Highlights",
+      category: "entertainment",
+      startTime: new Date(now + 2_430_000 + 2 * 3_600_000).toISOString(),
+      endTime: new Date(now + 3_600_000 + 2 * 3_600_000).toISOString(),
+      duration: 1170,
+    },
+  ]);
+
+  assert.strictEqual(blocks.length, 3);
+});

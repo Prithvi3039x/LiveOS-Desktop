@@ -1,7 +1,11 @@
 class TaskSessionBuilder {
   constructor() {
     this.INTERRUPTION_MAX_DURATION = 5 * 60; // 5 minutes
+    this.MAX_SESSION_GAP_SECONDS = 30 * 60; // 30 minutes
     this.CONTINUE_THRESHOLD = 55;
+    this.PRODUCTIVE_CATEGORIES = new Set(["development", "education", "research", "productivity"]);
+    this.CONTEXT_BRIDGE_PATTERN =
+      /\b(chatgpt|gemini|youtube|vs\s*code|visual studio code|cursor)\b/i;
   }
 
   buildSessions(activities = []) {
@@ -115,27 +119,34 @@ class TaskSessionBuilder {
   }
 
   belongsToSession(session, activity) {
+    const gapSeconds = this.getGapSeconds(session.lastActivity, activity);
+    if (gapSeconds !== null && gapSeconds > this.MAX_SESSION_GAP_SECONDS) {
+      return false;
+    }
+
     let score = 0;
     const category = String(activity.category || "other").toLowerCase();
+    const isSmallGap = gapSeconds === null || gapSeconds <= 120;
 
     if (category === session.dominantCategory) score += 40;
     if (session.apps.has(activity.app)) score += 10;
-    if (this.isSmallTimeGap(session.lastActivity, activity)) score += 15;
+    if (isSmallGap) score += 15;
 
     score += this.keywordSimilarity(session.keywords, activity.title) * 35;
 
-    const studyApps = ["chatgpt", "gemini", "youtube", "chrome", "brave", "edge", "code"];
-    const appLower = String(activity.app || "").toLowerCase();
-    const sessionHasStudyApp = [...session.apps].some((app) =>
-      studyApps.some((s) =>
-        String(app || "")
-          .toLowerCase()
-          .includes(s)
-      )
-    );
-
-    if (studyApps.some((s) => appLower.includes(s)) && sessionHasStudyApp) {
-      score += 15;
+    // Cross-app bonus applies only to adjacent productive work (never across gaps or entertainment)
+    if (
+      isSmallGap &&
+      this.PRODUCTIVE_CATEGORIES.has(category) &&
+      this.PRODUCTIVE_CATEGORIES.has(session.dominantCategory)
+    ) {
+      const appText = String(activity.app || "");
+      const sessionHasBridgeApp = [...session.apps].some((app) =>
+        this.CONTEXT_BRIDGE_PATTERN.test(String(app || ""))
+      );
+      if (this.CONTEXT_BRIDGE_PATTERN.test(appText) && sessionHasBridgeApp) {
+        score += 10;
+      }
     }
 
     return score >= this.CONTINUE_THRESHOLD;
@@ -145,10 +156,17 @@ class TaskSessionBuilder {
     return Number(activity.duration || 0) <= this.INTERRUPTION_MAX_DURATION;
   }
 
+  getGapSeconds(previous, current) {
+    if (!previous?.endTime || !current?.startTime) return null;
+    const prevEnd = new Date(previous.endTime).getTime();
+    const currStart = new Date(current.startTime).getTime();
+    if (!Number.isFinite(prevEnd) || !Number.isFinite(currStart)) return null;
+    return (currStart - prevEnd) / 1000;
+  }
+
   isSmallTimeGap(previous, current) {
-    if (!previous?.endTime || !current?.startTime) return true;
-    const gap = (new Date(current.startTime) - new Date(previous.endTime)) / 1000;
-    return gap <= 120;
+    const gap = this.getGapSeconds(previous, current);
+    return gap === null || gap <= 120;
   }
 
   keywordSimilarity(sessionKeywords, title) {
