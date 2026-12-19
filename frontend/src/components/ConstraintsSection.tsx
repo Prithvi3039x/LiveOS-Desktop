@@ -1036,6 +1036,15 @@ export default function ConstraintsSection() {
                     </button>
                   </div>
                 </div>
+                <p className="text-[11px] text-[#6E7681]">
+                  Until Google finishes app verification, non-test accounts may
+                  see an &ldquo;unverified app&rdquo; notice — you can also sync
+                  without OAuth using the{" "}
+                  <strong className="text-[#8B949E]">
+                    HTTPS iCal URL / Local .ics File
+                  </strong>{" "}
+                  tab.
+                </p>
 
                 {(showOAuthSetup || !calStatus?.oauthConfigured) && (
                   <form
