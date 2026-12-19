@@ -25,6 +25,7 @@ const {
 const { switchBackToWorkWindow } = require("./browser/desktopWindowHelper");
 const { buildTrayPresentation } = require("./browser/trayMenuBuilder");
 const { initDatabase, closeDatabase } = require("./database/database");
+const backupService = require("./database/backupService");
 const sessionRepository = require("./database/sessionRepository");
 const planningRepository = require("./database/planningRepository");
 const planRepository = require("./database/planRepository");
@@ -1611,6 +1612,66 @@ function registerIpcHandlers() {
     }
     keyStore.saveSettings({ launchAtLogin: openAtLogin });
     return readStartupSetting();
+  });
+
+  ipcMain.handle("get-database-info", (event) => {
+    assertTrustedIpcSender(event);
+    return backupService.getDatabaseInfo();
+  });
+
+  ipcMain.handle("export-database-backup", async (event) => {
+    assertTrustedIpcSender(event);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const dialogOpts = {
+      title: "Export LiveOS Database Backup",
+      defaultPath: `liveos-backup-${stamp}.db`,
+      filters: [{ name: "SQLite Database", extensions: ["db", "sqlite"] }],
+    };
+    const result =
+      win && !win.isDestroyed()
+        ? await dialog.showSaveDialog(win, dialogOpts)
+        : await dialog.showSaveDialog(dialogOpts);
+    if (result.canceled || !result.filePath) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      return backupService.exportBackup(result.filePath);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle("restore-database-backup", async (event) => {
+    assertTrustedIpcSender(event);
+    const dialogOpts = {
+      title: "Restore LiveOS Database Backup",
+      properties: ["openFile"],
+      filters: [{ name: "SQLite Database", extensions: ["db", "sqlite"] }],
+    };
+    const result =
+      win && !win.isDestroyed()
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts);
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      stopActiveFocusSession();
+      const restored = backupService.restoreBackup(result.filePaths[0]);
+      focusGuard.setCustomRules(focusRepository.getFocusRules());
+      focusGuard.setSaveStats(focusRepository.getFocusSaveStats());
+      emitToRenderer("active-plan-updated", planRepository.getActivePlan());
+      emitToRenderer("constraints-updated", {
+        ok: true,
+        status: calendarSyncService.getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      });
+      emitToRenderer("focus-guard-update", focusGuard.getState());
+      refreshTrayMenu();
+      return restored;
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   });
 
   ipcMain.handle("get-work-blocks", () => workBlockRepository.getWorkBlocks(50));

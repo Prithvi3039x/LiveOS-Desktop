@@ -236,6 +236,29 @@ export type StartupSettingStatus = {
   packaged: boolean;
 };
 
+export type DatabaseInfo = {
+  path: string;
+  exists: boolean;
+  sizeBytes: number;
+  updatedAt: string | null;
+};
+
+export type DatabaseBackupResult = {
+  ok: boolean;
+  canceled?: boolean;
+  error?: string;
+  path?: string;
+  sizeBytes?: number;
+  restoredFrom?: string;
+  safetyBackupPath?: string | null;
+  counts?: {
+    tasks: number;
+    sessions: number;
+    plans: number;
+    constraints: number;
+  };
+};
+
 export type KeyStatus = {
   configured: boolean;
   source: "safeStorage" | "session_memory" | "bundled_env" | "env" | "none";
@@ -589,6 +612,9 @@ type LiveOSApi = {
   openExtensionFolder?: () => Promise<OpenExtensionFolderResult>;
   getStartupSetting?: () => Promise<StartupSettingStatus>;
   setStartupSetting?: (openAtLogin: boolean) => Promise<StartupSettingStatus>;
+  getDatabaseInfo?: () => Promise<DatabaseInfo>;
+  exportDatabaseBackup?: () => Promise<DatabaseBackupResult>;
+  restoreDatabaseBackup?: () => Promise<DatabaseBackupResult>;
   onKeyStatusUpdate?: (callback: (status: KeyStatus) => void) => () => void;
 };
 

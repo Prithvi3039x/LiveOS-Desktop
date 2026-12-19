@@ -126,8 +126,9 @@ contextBridge.exposeInMainWorld("liveOS", {
   getStartupSetting: () => ipcRenderer.invoke("get-startup-setting"),
   setStartupSetting: (openAtLogin) =>
     ipcRenderer.invoke("set-startup-setting", Boolean(openAtLogin)),
-  getStartupSetting: () => ipcRenderer.invoke("get-startup-setting"),
-  setStartupSetting: (openAtLogin) => ipcRenderer.invoke("set-startup-setting", Boolean(openAtLogin)),
+  getDatabaseInfo: () => ipcRenderer.invoke("get-database-info"),
+  exportDatabaseBackup: () => ipcRenderer.invoke("export-database-backup"),
+  restoreDatabaseBackup: () => ipcRenderer.invoke("restore-database-backup"),
   onKeyStatusUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("key-status-updated", handler);
