@@ -163,3 +163,57 @@ test("sessionRepository aggregates Goal effort from both sessions and guided pla
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("sessionRepository does not double-count effort on a carried-over plan worked on the next day", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "liveos-effort-carry-"));
+  try {
+    initDatabase(path.join(tmpDir, "test.db"));
+    const planningRepo = require("../database/planningRepository");
+    const planRepo = require("../database/planRepository");
+
+    const task = planningRepo.createTask({ title: "Cross-day sprint" });
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+
+    // Plan created yesterday, worked on today (updated_at defaults to today UTC)
+    const plan = planRepo.savePlan({
+      planDate: yKey,
+      taskId: task.id,
+      summary: "Yesterday plan continued today",
+      source: "local",
+      blocks: [
+        {
+          taskId: task.id,
+          title: "Step A",
+          startTime: "10:00",
+          endTime: "10:30",
+          actualSeconds: 600,
+        },
+      ],
+    });
+    assert.ok(plan.id > 0);
+
+    const today = new Date();
+    today.setHours(10, 0, 0, 0);
+    sessionRepo.saveSession({
+      app: "VS Code",
+      title: "continuing yesterday plan",
+      domain: "",
+      category: "development",
+      confidence: 1,
+      rationale: "Rule",
+      classificationSource: "rule",
+      startTime: today.toISOString(),
+      endTime: new Date(today.getTime() + 600_000).toISOString(),
+      duration: 600,
+      task_id: task.id,
+    });
+
+    const totals = sessionRepo.getTaskTrackedSeconds();
+    assert.strictEqual(totals[task.id], 600);
+  } finally {
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

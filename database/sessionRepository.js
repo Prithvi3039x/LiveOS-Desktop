@@ -102,6 +102,20 @@ function toLocalDateKey(isoOrDate) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+function parseSqlTimestampToDateKey(raw) {
+  if (!raw) return "unknown";
+  const text = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(text)) {
+    return toLocalDateKey(`${text.replace(" ", "T")}Z`);
+  }
+  return toLocalDateKey(text);
+}
+
+function isIsoDateKey(key) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(key);
+}
+
 function getTaskTrackedSeconds() {
   const db = getDb();
   const sessionRows = db
@@ -114,57 +128,106 @@ function getTaskTrackedSeconds() {
     )
     .all();
 
-  const perTaskDate = new Map();
-  const ensureTaskEntry = (taskId) => {
-    let dateMap = perTaskDate.get(taskId);
-    if (!dateMap) {
-      dateMap = new Map();
-      perTaskDate.set(taskId, dateMap);
-    }
-    return dateMap;
-  };
-
-  for (const row of sessionRows) {
-    const taskId = Number(row.taskId);
-    const dateKey = toLocalDateKey(row.startTime);
-    const dateMap = ensureTaskEntry(taskId);
-    const bucket = dateMap.get(dateKey) || { sessionSecs: 0, planSecs: 0 };
-    bucket.sessionSecs += Math.max(0, Number(row.duration || 0));
-    dateMap.set(dateKey, bucket);
-  }
-
   const planRows = db
     .prepare(
       `
       SELECT
         COALESCE(pb.task_id, p.task_id) AS taskId,
         COALESCE(p.plan_date, 'unknown') AS planDate,
+        p.updated_at AS updatedAt,
         COALESCE(SUM(pb.actual_seconds), 0) AS totalSeconds
       FROM plan_blocks pb
       LEFT JOIN plans p ON pb.plan_id = p.id
       WHERE COALESCE(pb.task_id, p.task_id) IS NOT NULL
         AND COALESCE(pb.task_id, p.task_id) > 0
         AND COALESCE(pb.actual_seconds, 0) > 0
-      GROUP BY COALESCE(pb.task_id, p.task_id), COALESCE(p.plan_date, 'unknown')
+      GROUP BY COALESCE(pb.task_id, p.task_id), p.id
     `
     )
     .all();
 
+  const taskData = new Map();
+  const ensureTask = (taskId) => {
+    let entry = taskData.get(taskId);
+    if (!entry) {
+      entry = {
+        sessionsByDate: new Map(),
+        windows: [],
+        unknownPlanSecs: 0,
+      };
+      taskData.set(taskId, entry);
+    }
+    return entry;
+  };
+
+  for (const row of sessionRows) {
+    const taskId = Number(row.taskId);
+    const dateKey = toLocalDateKey(row.startTime);
+    const entry = ensureTask(taskId);
+    entry.sessionsByDate.set(
+      dateKey,
+      (entry.sessionsByDate.get(dateKey) || 0) + Math.max(0, Number(row.duration || 0))
+    );
+  }
+
   for (const row of planRows) {
     const taskId = Number(row.taskId);
-    const dateKey = String(row.planDate || "unknown");
-    const dateMap = ensureTaskEntry(taskId);
-    const bucket = dateMap.get(dateKey) || { sessionSecs: 0, planSecs: 0 };
-    bucket.planSecs += Math.max(0, Number(row.totalSeconds || 0));
-    dateMap.set(dateKey, bucket);
+    const secs = Math.max(0, Number(row.totalSeconds || 0));
+    if (secs <= 0) continue;
+    const entry = ensureTask(taskId);
+    const startKey = String(row.planDate || "unknown");
+    const updatedKey = parseSqlTimestampToDateKey(row.updatedAt);
+
+    if (!isIsoDateKey(startKey)) {
+      entry.unknownPlanSecs += secs;
+      continue;
+    }
+
+    const endKey = isIsoDateKey(updatedKey) && updatedKey >= startKey ? updatedKey : startKey;
+    entry.windows.push({ start: startKey, end: endKey, planSecs: secs });
   }
 
   const map = {};
-  for (const [taskId, dateMap] of perTaskDate.entries()) {
-    let total = 0;
-    for (const bucket of dateMap.values()) {
-      total += Math.max(bucket.sessionSecs, bucket.planSecs);
+  for (const [taskId, entry] of taskData.entries()) {
+    const mergedWindows = [];
+    const sorted = entry.windows.sort((a, b) =>
+      a.start !== b.start ? a.start.localeCompare(b.start) : a.end.localeCompare(b.end)
+    );
+    for (const win of sorted) {
+      const last = mergedWindows[mergedWindows.length - 1];
+      if (last && win.start <= last.end) {
+        if (win.end > last.end) last.end = win.end;
+        last.planSecs += win.planSecs;
+      } else {
+        mergedWindows.push({ start: win.start, end: win.end, planSecs: win.planSecs });
+      }
     }
+
+    const consumedSessionDates = new Set();
+    let total = 0;
+
+    for (const win of mergedWindows) {
+      let windowSessionSecs = 0;
+      for (const [dateKey, secs] of entry.sessionsByDate.entries()) {
+        if (isIsoDateKey(dateKey) && dateKey >= win.start && dateKey <= win.end) {
+          windowSessionSecs += secs;
+          consumedSessionDates.add(dateKey);
+        }
+      }
+      total += Math.max(windowSessionSecs, win.planSecs);
+    }
+
+    let unknownSessionSecs = 0;
+    for (const [dateKey, secs] of entry.sessionsByDate.entries()) {
+      if (consumedSessionDates.has(dateKey)) continue;
+      if (!isIsoDateKey(dateKey)) {
+        unknownSessionSecs += secs;
+      } else {
+        total += secs;
+      }
+    }
+    total += Math.max(unknownSessionSecs, entry.unknownPlanSecs);
+
     map[taskId] = Math.round(total);
   }
   return map;
