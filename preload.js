@@ -129,6 +129,15 @@ contextBridge.exposeInMainWorld("liveOS", {
   getDatabaseInfo: () => ipcRenderer.invoke("get-database-info"),
   exportDatabaseBackup: () => ipcRenderer.invoke("export-database-backup"),
   restoreDatabaseBackup: () => ipcRenderer.invoke("restore-database-backup"),
+  getUpdateStatus: () => ipcRenderer.invoke("get-update-status"),
+  checkForUpdates: () => ipcRenderer.invoke("check-for-updates"),
+  downloadUpdate: () => ipcRenderer.invoke("download-update"),
+  installUpdate: () => ipcRenderer.invoke("install-update"),
+  onUpdateStatusChanged: (callback) => {
+    const handler = (_, data) => callback(data);
+    ipcRenderer.on("update-status-changed", handler);
+    return () => ipcRenderer.removeListener("update-status-changed", handler);
+  },
   onKeyStatusUpdate: (callback) => {
     const handler = (_, data) => callback(data);
     ipcRenderer.on("key-status-updated", handler);

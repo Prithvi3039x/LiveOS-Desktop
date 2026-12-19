@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
-import type { DatabaseInfo, StartupSettingStatus } from "../types/liveOS";
-import { buttonSecondary } from "./ui";
+import type {
+  AppUpdateStatus,
+  DatabaseInfo,
+  StartupSettingStatus,
+} from "../types/liveOS";
+import { buttonPrimary, buttonSecondary } from "./ui";
 
 function formatBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
@@ -11,6 +15,7 @@ function formatBytes(bytes: number) {
 export default function DesktopAppSettingsCard() {
   const [startup, setStartup] = useState<StartupSettingStatus | null>(null);
   const [dbInfo, setDbInfo] = useState<DatabaseInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -38,8 +43,18 @@ export default function DesktopAppSettingsCard() {
         if (active && info) setDbInfo(info);
       })
       .catch(() => {});
+    window.liveOS
+      .getUpdateStatus?.()
+      .then((st) => {
+        if (active && st) setUpdateStatus(st);
+      })
+      .catch(() => {});
+    const unsubUpdate = window.liveOS.onUpdateStatusChanged?.((st) => {
+      if (active) setUpdateStatus(st);
+    });
     return () => {
       active = false;
+      unsubUpdate?.();
     };
   }, []);
 
@@ -119,6 +134,49 @@ export default function DesktopAppSettingsCard() {
     }
   }
 
+  async function handleCheckUpdates() {
+    if (busy || !window.liveOS.checkForUpdates) return;
+    setBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const next = await window.liveOS.checkForUpdates();
+      setUpdateStatus(next);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to check for updates."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDownloadUpdate() {
+    if (busy || !window.liveOS.downloadUpdate) return;
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const next = await window.liveOS.downloadUpdate();
+      setUpdateStatus(next);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to download update."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    try {
+      await window.liveOS.installUpdate?.();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to restart and install update."
+      );
+    }
+  }
+
   return (
     <div className="rounded-xl border border-[#30363D] bg-[#0D1117]/80 p-4 space-y-3">
       <div>
@@ -184,6 +242,67 @@ export default function DesktopAppSettingsCard() {
             className={buttonSecondary}
           >
             Restore Backup
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#30363D] bg-[#161B22]/60 px-3.5 py-2.5">
+        <div className="space-y-0.5 min-w-0">
+          <p className="text-xs font-medium text-[#E6EDF3]">
+            Software Updates{" "}
+            {updateStatus?.currentVersion
+              ? `(v${updateStatus.currentVersion})`
+              : ""}
+          </p>
+          <p className="text-[11px] text-[#8B949E]">
+            {updateStatus?.state === "available"
+              ? `Version ${updateStatus.availableVersion} is available on GitHub Releases.`
+              : updateStatus?.state === "downloading"
+                ? `Downloading update... ${updateStatus.downloadPercent}%`
+                : updateStatus?.state === "downloaded"
+                  ? `Version ${updateStatus.availableVersion} is ready to install.`
+                  : updateStatus?.state === "up-to-date"
+                    ? "You are on the latest version."
+                    : updateStatus?.state === "checking"
+                      ? "Checking GitHub Releases..."
+                      : updateStatus?.state === "error"
+                        ? updateStatus.error || "Update check failed."
+                        : updateStatus?.state === "unsupported"
+                          ? "Available in packaged desktop releases via GitHub Releases."
+                          : "Check GitHub Releases manually when you want to update."}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {updateStatus?.state === "available" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleDownloadUpdate}
+              className={buttonPrimary}
+            >
+              Download Update
+            </button>
+          )}
+          {updateStatus?.state === "downloaded" && (
+            <button
+              type="button"
+              onClick={handleInstallUpdate}
+              className={buttonPrimary}
+            >
+              Restart &amp; Install
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={
+              busy ||
+              updateStatus?.state === "checking" ||
+              updateStatus?.state === "downloading"
+            }
+            onClick={handleCheckUpdates}
+            className={buttonSecondary}
+          >
+            Check for Updates
           </button>
         </div>
       </div>

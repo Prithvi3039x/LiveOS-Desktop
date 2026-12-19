@@ -26,6 +26,7 @@ const { switchBackToWorkWindow } = require("./browser/desktopWindowHelper");
 const { buildTrayPresentation } = require("./browser/trayMenuBuilder");
 const { initDatabase, closeDatabase } = require("./database/database");
 const backupService = require("./database/backupService");
+const { createUpdateService } = require("./updater/updateService");
 const sessionRepository = require("./database/sessionRepository");
 const planningRepository = require("./database/planningRepository");
 const planRepository = require("./database/planRepository");
@@ -1672,6 +1673,32 @@ function registerIpcHandlers() {
     } catch (err) {
       return { ok: false, error: err.message };
     }
+  });
+
+  const updateService = createUpdateService({
+    currentVersion: app.getVersion(),
+    isPackaged: Boolean(app.isPackaged),
+    onStatusChange: (nextStatus) => emitToRenderer("update-status-changed", nextStatus),
+  });
+
+  ipcMain.handle("get-update-status", (event) => {
+    assertTrustedIpcSender(event);
+    return updateService.getStatus();
+  });
+
+  ipcMain.handle("check-for-updates", (event) => {
+    assertTrustedIpcSender(event);
+    return updateService.checkForUpdates();
+  });
+
+  ipcMain.handle("download-update", (event) => {
+    assertTrustedIpcSender(event);
+    return updateService.downloadUpdate();
+  });
+
+  ipcMain.handle("install-update", (event) => {
+    assertTrustedIpcSender(event);
+    return updateService.installUpdate();
   });
 
   ipcMain.handle("get-work-blocks", () => workBlockRepository.getWorkBlocks(50));

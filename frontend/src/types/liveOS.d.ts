@@ -259,6 +259,24 @@ export type DatabaseBackupResult = {
   };
 };
 
+export type AppUpdateStatus = {
+  state:
+    | "idle"
+    | "checking"
+    | "available"
+    | "up-to-date"
+    | "downloading"
+    | "downloaded"
+    | "error"
+    | "unsupported";
+  currentVersion: string;
+  availableVersion: string | null;
+  downloadPercent: number;
+  error: string | null;
+  packaged: boolean;
+  lastCheckedAt: string | null;
+};
+
 export type KeyStatus = {
   configured: boolean;
   source: "safeStorage" | "session_memory" | "bundled_env" | "env" | "none";
@@ -615,6 +633,13 @@ type LiveOSApi = {
   getDatabaseInfo?: () => Promise<DatabaseInfo>;
   exportDatabaseBackup?: () => Promise<DatabaseBackupResult>;
   restoreDatabaseBackup?: () => Promise<DatabaseBackupResult>;
+  getUpdateStatus?: () => Promise<AppUpdateStatus>;
+  checkForUpdates?: () => Promise<AppUpdateStatus>;
+  downloadUpdate?: () => Promise<AppUpdateStatus>;
+  installUpdate?: () => Promise<boolean>;
+  onUpdateStatusChanged?: (
+    callback: (status: AppUpdateStatus) => void
+  ) => () => void;
   onKeyStatusUpdate?: (callback: (status: KeyStatus) => void) => () => void;
 };
 

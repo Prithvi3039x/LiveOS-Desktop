@@ -35,6 +35,7 @@
       "browser/**/*",
       "build/**/*",
       "database/**/*.js",
+      "updater/**/*",
       "frontend/dist/**/*",
       "!**/*.db",
       "!**/*.db-*",
@@ -60,10 +61,18 @@
       "shortcutName": "LiveOS",
       "oneClick": true,
       "perMachine": false
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Prithvi3039x",
+        "repo": "LiveOS-Desktop"
+      }
+    ]
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
+    "electron-updater": "^6.8.11",
     "get-windows": "^10.0.0",
     "ws": "^8.21.0",
     "zod": "^4.6.7"
