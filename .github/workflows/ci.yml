@@ -54,5 +54,8 @@ jobs:
       - name: Run frontend ESLint
         run: npm --prefix frontend run lint
 
+      - name: Run frontend component tests
+        run: npm --prefix frontend test
+
       - name: Typecheck & build frontend bundle
         run: npm --prefix frontend run build
