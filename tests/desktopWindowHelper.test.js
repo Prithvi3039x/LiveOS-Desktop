@@ -65,4 +65,28 @@ test("switchBackToWorkWindow handles non-Windows platforms and invokes injected 
   });
   assert.strictEqual(winFailed.ok, false);
   assert.strictEqual(winFailed.focusedWorkWindow, false);
+
+  const macCalls = [];
+  const macSuccess = await switchBackToWorkWindow({
+    workAppName: "Visual Studio Code",
+    platform: "darwin",
+    execFileFn: (cmd, args, opts, cb) => {
+      macCalls.push({ cmd, args, opts });
+      cb(null, "");
+    },
+  });
+  assert.strictEqual(macCalls.length, 1);
+  assert.strictEqual(macCalls[0].cmd, "osascript");
+  assert.deepStrictEqual(macSuccess, {
+    ok: true,
+    minimizedDistraction: false,
+    focusedWorkWindow: true,
+  });
+
+  // Reject unsafe characters in macOS app name to prevent AppleScript injection
+  const macUnsafe = await switchBackToWorkWindow({
+    workAppName: 'Code" & do shell script "whoami',
+    platform: "darwin",
+  });
+  assert.strictEqual(macUnsafe.ok, false);
 });

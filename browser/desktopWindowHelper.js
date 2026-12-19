@@ -31,13 +31,45 @@ function buildWin32SwitchScript({ distractHwnd = null, workHwnd = null } = {}) {
   return lines.join(" ");
 }
 
+function isSafeMacAppName(name) {
+  return typeof name === "string" && /^[A-Za-z0-9 ._()-]{1,80}$/.test(name.trim());
+}
+
 function switchBackToWorkWindow({
   distractHwnd = null,
   workHwnd = null,
+  workAppName = null,
   platform = process.platform,
   execFileFn = execFile,
   timeoutMs = 5000,
 } = {}) {
+  if (platform === "darwin" && isSafeMacAppName(workAppName)) {
+    const cleanApp = workAppName.trim();
+    return new Promise((resolve) => {
+      execFileFn(
+        "osascript",
+        ["-e", `tell application "${cleanApp}" to activate`],
+        { timeout: timeoutMs },
+        (err) => {
+          if (err) {
+            resolve({
+              ok: false,
+              minimizedDistraction: false,
+              focusedWorkWindow: false,
+              error: err.message,
+            });
+            return;
+          }
+          resolve({
+            ok: true,
+            minimizedDistraction: false,
+            focusedWorkWindow: true,
+          });
+        }
+      );
+    });
+  }
+
   if (platform !== "win32") {
     return Promise.resolve({
       ok: false,
