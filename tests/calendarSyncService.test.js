@@ -256,3 +256,89 @@ test("calendarSyncService enforces SSRF rules, executes OAuth PKCE, syncs ICS fe
     }
   }
 });
+
+test("calendarSyncService coalesces concurrent syncs and clears OAuth tokens on Client ID change", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "liveos-gcal-lock-"));
+  const localDataDir = path.join(__dirname, "..", ".local-data");
+  const hadLocalData = fs.existsSync(localDataDir);
+  const prevSettings = keyStore.loadSettings();
+
+  try {
+    initDatabase(path.join(tmpDir, "test.db"));
+    keyStore.saveSettings({
+      aiMode: "hybrid",
+      onboardingCompleted: true,
+      permissions: { cloudCalendarSync: true },
+      calendarSync: { provider: "google_oauth", accountEmail: "old@example.com" },
+    });
+    calendarSyncService.saveGoogleOAuthClient({
+      clientId: "old-client-123456.apps.googleusercontent.com",
+    });
+    keyStore.saveCalendarSecrets({
+      oauthTokens: {
+        accessToken: "stale-access",
+        refreshToken: "stale-refresh",
+        expiresAt: Date.now() + 3600_000,
+        accountEmail: "old@example.com",
+      },
+    });
+
+    // Changing Client ID clears stale tokens and resets active google_oauth status
+    const afterSwap = calendarSyncService.saveGoogleOAuthClient({
+      clientId: "new-client-999999.apps.googleusercontent.com",
+    });
+    assert.strictEqual(afterSwap.provider, "none");
+    assert.strictEqual(afterSwap.accountEmail, null);
+    assert.strictEqual(keyStore.loadCalendarSecrets()?.oauthTokens || null, null);
+
+    // Concurrent ICS sync calls share one network fetch
+    const today = new Date();
+    const y = today.getFullYear();
+    const m = String(today.getMonth() + 1).padStart(2, "0");
+    const d = String(today.getDate()).padStart(2, "0");
+    const icsBody = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:lock-1",
+      `DTSTART:${y}${m}${d}T090000`,
+      `DTEND:${y}${m}${d}T093000`,
+      "SUMMARY:Coalesced Sync Event",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    let fetchCount = 0;
+    const delayedFetch = async () => {
+      fetchCount += 1;
+      await new Promise((r) => setTimeout(r, 40));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => String(Buffer.byteLength(icsBody)) },
+        text: async () => icsBody,
+      };
+    };
+    keyStore.saveCalendarSecrets({
+      icsFeedUrl: "https://calendar.google.com/calendar/ical/lock/basic.ics",
+    });
+
+    const [r1, r2] = await Promise.all([
+      calendarSyncService.syncIcsFeed({ fetchFn: delayedFetch }),
+      calendarSyncService.syncIcsFeed({ fetchFn: delayedFetch }),
+    ]);
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r2.ok, true);
+    assert.strictEqual(fetchCount, 1);
+  } finally {
+    await calendarSyncService.disconnectCalendar({ clearEvents: false });
+    calendarSyncService.clearGoogleOAuthClient();
+    closeDatabase();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (!hadLocalData && fs.existsSync(localDataDir)) {
+      fs.rmSync(localDataDir, { recursive: true, force: true });
+    } else {
+      keyStore.saveSettings(prevSettings);
+    }
+  }
+});

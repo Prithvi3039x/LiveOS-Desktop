@@ -25,6 +25,22 @@ const DEFAULT_SYNC_WINDOW_DAYS = 7;
 
 let cachedCalendars = [];
 let activeOAuthCancel = null;
+let activeSyncPromise = null;
+
+function runWithSyncLock(task) {
+  if (activeSyncPromise) {
+    return activeSyncPromise;
+  }
+  const run = Promise.resolve()
+    .then(task)
+    .finally(() => {
+      if (activeSyncPromise === run) {
+        activeSyncPromise = null;
+      }
+    });
+  activeSyncPromise = run;
+  return run;
+}
 
 function isPrivateOrLocalHostname(hostname = "") {
   const host = String(hostname || "")
@@ -225,17 +241,52 @@ function saveGoogleOAuthClient({ clientId, clientSecret = "" } = {}) {
     throw new Error("Enter a valid Google Cloud OAuth Desktop Client ID.");
   }
   const cleanSecret = String(clientSecret || "").trim();
-  keyStore.saveCalendarSecrets({
+  const prevClientId = keyStore.getGoogleCalendarClientConfig().clientId;
+  const changedClient = Boolean(prevClientId && prevClientId !== cleanId);
+
+  const secretUpdates = {
     oauthClient: {
       clientId: cleanId,
       clientSecret: cleanSecret,
     },
-  });
+  };
+  if (changedClient) {
+    // Tokens issued for an older OAuth client cannot be safely reused with a new client ID.
+    secretUpdates.oauthTokens = null;
+    cachedCalendars = [];
+    const settings = keyStore.loadSettings();
+    if (settings.calendarSync?.provider === "google_oauth") {
+      updateCalendarSyncSettings({
+        provider: "none",
+        lastSyncAt: null,
+        lastSyncStatus: "idle",
+        lastSyncError: null,
+        lastSyncedCount: 0,
+        accountEmail: null,
+        selectedCalendarIds: ["primary"],
+      });
+    }
+  }
+
+  keyStore.saveCalendarSecrets(secretUpdates);
   return getCalendarStatus();
 }
 
 function clearGoogleOAuthClient() {
-  keyStore.saveCalendarSecrets({ oauthClient: null });
+  cachedCalendars = [];
+  keyStore.saveCalendarSecrets({ oauthClient: null, oauthTokens: null });
+  const settings = keyStore.loadSettings();
+  if (settings.calendarSync?.provider === "google_oauth") {
+    updateCalendarSyncSettings({
+      provider: "none",
+      lastSyncAt: null,
+      lastSyncStatus: "idle",
+      lastSyncError: null,
+      lastSyncedCount: 0,
+      accountEmail: null,
+      selectedCalendarIds: ["primary"],
+    });
+  }
   return getCalendarStatus();
 }
 
@@ -460,114 +511,116 @@ function mapGoogleEventToSegments(ev, calendarId, { windowStart, windowEnd }) {
 }
 
 async function syncGoogleOAuth({ fetchFn = globalThis.fetch } = {}) {
-  const perm = isRemoteSyncAllowed();
-  if (!perm.allowed) {
-    return {
-      ok: false,
-      error: perm.reason,
-      status: getCalendarStatus(),
-      constraints: planningRepository.getConstraints(),
-    };
-  }
-
-  const startedAt = Date.now();
-  updateCalendarSyncSettings({ lastSyncStatus: "syncing", lastSyncError: null });
-
-  try {
-    const accessToken = await refreshGoogleAccessToken({ fetchFn });
-    const settings = keyStore.loadSettings();
-    const syncCfg = settings.calendarSync || {};
-    const selectedIds =
-      Array.isArray(syncCfg.selectedCalendarIds) && syncCfg.selectedCalendarIds.length > 0
-        ? syncCfg.selectedCalendarIds
-        : ["primary"];
-
-    await fetchGoogleCalendarList(accessToken, { fetchFn });
-
-    const { windowStart, windowEnd } = getSyncWindow(DEFAULT_SYNC_WINDOW_DAYS);
-    const timeMin = encodeURIComponent(windowStart.toISOString());
-    const timeMax = encodeURIComponent(windowEnd.toISOString());
-
-    const collected = [];
-    for (const calId of selectedIds.slice(0, 8)) {
-      let pageToken = "";
-      for (let page = 0; page < 5; page += 1) {
-        const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
-        const url =
-          `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(calId)}/events` +
-          `?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${timeMin}&timeMax=${timeMax}${pageParam}`;
-
-        const res = await fetchWithTimeout(
-          url,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          },
-          { fetchFn }
-        );
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.error?.message || `Failed to read calendar "${calId}".`);
-        }
-
-        const items = Array.isArray(data.items) ? data.items : [];
-        for (const ev of items) {
-          collected.push(...mapGoogleEventToSegments(ev, calId, { windowStart, windowEnd }));
-        }
-
-        if (!data.nextPageToken) break;
-        pageToken = data.nextPageToken;
-      }
+  return runWithSyncLock(async () => {
+    const perm = isRemoteSyncAllowed();
+    if (!perm.allowed) {
+      return {
+        ok: false,
+        error: perm.reason,
+        status: getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      };
     }
 
-    const constraints = planningRepository.replaceSyncedConstraints({
-      source: "gcal_oauth",
-      events: collected,
-    });
+    const startedAt = Date.now();
+    updateCalendarSyncSettings({ lastSyncStatus: "syncing", lastSyncError: null });
 
-    updateCalendarSyncSettings({
-      provider: "google_oauth",
-      lastSyncAt: new Date().toISOString(),
-      lastSyncStatus: "success",
-      lastSyncError: null,
-      lastSyncedCount: collected.length,
-    });
+    try {
+      const accessToken = await refreshGoogleAccessToken({ fetchFn });
+      const settings = keyStore.loadSettings();
+      const syncCfg = settings.calendarSync || {};
+      const selectedIds =
+        Array.isArray(syncCfg.selectedCalendarIds) && syncCfg.selectedCalendarIds.length > 0
+          ? syncCfg.selectedCalendarIds
+          : ["primary"];
 
-    logCalendarPrivacyEvent({
-      provider: "Google Calendar API",
-      reason: "Read-only 7-day calendar constraint sync",
-      payloadSent: {
-        calendarsCount: selectedIds.length,
-        windowDays: DEFAULT_SYNC_WINDOW_DAYS,
-      },
-      status: "success",
-      latencyMs: Date.now() - startedAt,
-    });
+      await fetchGoogleCalendarList(accessToken, { fetchFn });
 
-    return {
-      ok: true,
-      syncedCount: collected.length,
-      status: getCalendarStatus(),
-      constraints,
-    };
-  } catch (err) {
-    updateCalendarSyncSettings({
-      lastSyncStatus: "error",
-      lastSyncError: err.message,
-    });
-    logCalendarPrivacyEvent({
-      provider: "Google Calendar API",
-      reason: "Read-only 7-day calendar constraint sync",
-      payloadSent: { windowDays: DEFAULT_SYNC_WINDOW_DAYS },
-      status: `error: ${String(err.message || "unknown").slice(0, 80)}`,
-      latencyMs: Date.now() - startedAt,
-    });
-    return {
-      ok: false,
-      error: err.message,
-      status: getCalendarStatus(),
-      constraints: planningRepository.getConstraints(),
-    };
-  }
+      const { windowStart, windowEnd } = getSyncWindow(DEFAULT_SYNC_WINDOW_DAYS);
+      const timeMin = encodeURIComponent(windowStart.toISOString());
+      const timeMax = encodeURIComponent(windowEnd.toISOString());
+
+      const collected = [];
+      for (const calId of selectedIds.slice(0, 8)) {
+        let pageToken = "";
+        for (let page = 0; page < 5; page += 1) {
+          const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+          const url =
+            `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(calId)}/events` +
+            `?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${timeMin}&timeMax=${timeMax}${pageParam}`;
+
+          const res = await fetchWithTimeout(
+            url,
+            {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            },
+            { fetchFn }
+          );
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data?.error?.message || `Failed to read calendar "${calId}".`);
+          }
+
+          const items = Array.isArray(data.items) ? data.items : [];
+          for (const ev of items) {
+            collected.push(...mapGoogleEventToSegments(ev, calId, { windowStart, windowEnd }));
+          }
+
+          if (!data.nextPageToken) break;
+          pageToken = data.nextPageToken;
+        }
+      }
+
+      const constraints = planningRepository.replaceSyncedConstraints({
+        source: "gcal_oauth",
+        events: collected,
+      });
+
+      updateCalendarSyncSettings({
+        provider: "google_oauth",
+        lastSyncAt: new Date().toISOString(),
+        lastSyncStatus: "success",
+        lastSyncError: null,
+        lastSyncedCount: collected.length,
+      });
+
+      logCalendarPrivacyEvent({
+        provider: "Google Calendar API",
+        reason: "Read-only 7-day calendar constraint sync",
+        payloadSent: {
+          calendarsCount: selectedIds.length,
+          windowDays: DEFAULT_SYNC_WINDOW_DAYS,
+        },
+        status: "success",
+        latencyMs: Date.now() - startedAt,
+      });
+
+      return {
+        ok: true,
+        syncedCount: collected.length,
+        status: getCalendarStatus(),
+        constraints,
+      };
+    } catch (err) {
+      updateCalendarSyncSettings({
+        lastSyncStatus: "error",
+        lastSyncError: err.message,
+      });
+      logCalendarPrivacyEvent({
+        provider: "Google Calendar API",
+        reason: "Read-only 7-day calendar constraint sync",
+        payloadSent: { windowDays: DEFAULT_SYNC_WINDOW_DAYS },
+        status: `error: ${String(err.message || "unknown").slice(0, 80)}`,
+        latencyMs: Date.now() - startedAt,
+      });
+      return {
+        ok: false,
+        error: err.message,
+        status: getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      };
+    }
+  });
 }
 
 async function connectGoogleOAuth({
@@ -779,107 +832,109 @@ async function connectGoogleOAuth({
 }
 
 async function syncIcsFeed({ fetchFn = globalThis.fetch } = {}) {
-  const perm = isRemoteSyncAllowed();
-  if (!perm.allowed) {
-    return {
-      ok: false,
-      error: perm.reason,
-      status: getCalendarStatus(),
-      constraints: planningRepository.getConstraints(),
-    };
-  }
+  return runWithSyncLock(async () => {
+    const perm = isRemoteSyncAllowed();
+    if (!perm.allowed) {
+      return {
+        ok: false,
+        error: perm.reason,
+        status: getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      };
+    }
 
-  const secrets = keyStore.loadCalendarSecrets();
-  const rawUrl = secrets?.icsFeedUrl;
-  if (!rawUrl) {
-    return {
-      ok: false,
-      error: "No remote calendar feed URL is saved.",
-      status: getCalendarStatus(),
-      constraints: planningRepository.getConstraints(),
-    };
-  }
+    const secrets = keyStore.loadCalendarSecrets();
+    const rawUrl = secrets?.icsFeedUrl;
+    if (!rawUrl) {
+      return {
+        ok: false,
+        error: "No remote calendar feed URL is saved.",
+        status: getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      };
+    }
 
-  const startedAt = Date.now();
-  updateCalendarSyncSettings({ lastSyncStatus: "syncing", lastSyncError: null });
+    const startedAt = Date.now();
+    updateCalendarSyncSettings({ lastSyncStatus: "syncing", lastSyncError: null });
 
-  try {
-    const validatedUrl = validateRemoteIcsUrl(rawUrl);
-    const res = await fetchWithTimeout(
-      validatedUrl,
-      { method: "GET", redirect: "manual" },
-      { fetchFn }
-    );
-    if (res.status >= 300 && res.status < 400) {
-      throw new Error(
-        "Calendar feed redirects are blocked for security — use the direct HTTPS URL."
+    try {
+      const validatedUrl = validateRemoteIcsUrl(rawUrl);
+      const res = await fetchWithTimeout(
+        validatedUrl,
+        { method: "GET", redirect: "manual" },
+        { fetchFn }
       );
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(
+          "Calendar feed redirects are blocked for security — use the direct HTTPS URL."
+        );
+      }
+      if (!res.ok) {
+        throw new Error(`Calendar feed returned HTTP ${res.status}.`);
+      }
+
+      const bodyText = await readTextLimited(res);
+      if (!bodyText.includes("BEGIN:VCALENDAR")) {
+        throw new Error("URL did not return a valid iCalendar (.ics) document.");
+      }
+
+      const { windowStart, windowEnd } = getSyncWindow(DEFAULT_SYNC_WINDOW_DAYS);
+      const events = parseIcsEvents(bodyText, {
+        windowStart,
+        windowEnd,
+        calendarId: new URL(validatedUrl).hostname,
+      });
+
+      const constraints = planningRepository.replaceSyncedConstraints({
+        source: "gcal_ics",
+        events,
+      });
+
+      updateCalendarSyncSettings({
+        provider: "ics_url",
+        lastSyncAt: new Date().toISOString(),
+        lastSyncStatus: "success",
+        lastSyncError: null,
+        lastSyncedCount: events.length,
+      });
+
+      logCalendarPrivacyEvent({
+        provider: "Remote iCal (.ics) Feed",
+        reason: "Read-only 7-day calendar feed fetch",
+        payloadSent: {
+          host: new URL(validatedUrl).hostname,
+          windowDays: DEFAULT_SYNC_WINDOW_DAYS,
+        },
+        status: "success",
+        latencyMs: Date.now() - startedAt,
+      });
+
+      return {
+        ok: true,
+        syncedCount: events.length,
+        status: getCalendarStatus(),
+        constraints,
+      };
+    } catch (err) {
+      updateCalendarSyncSettings({
+        lastSyncStatus: "error",
+        lastSyncError: err.message,
+      });
+      logCalendarPrivacyEvent({
+        provider: "Remote iCal (.ics) Feed",
+        reason: "Read-only 7-day calendar feed fetch",
+        payloadSent: { windowDays: DEFAULT_SYNC_WINDOW_DAYS },
+        status: `error: ${String(err.message || "unknown").slice(0, 80)}`,
+        latencyMs: Date.now() - startedAt,
+      });
+      return {
+        ok: false,
+        error: err.message,
+        status: getCalendarStatus(),
+        constraints: planningRepository.getConstraints(),
+      };
     }
-    if (!res.ok) {
-      throw new Error(`Calendar feed returned HTTP ${res.status}.`);
-    }
-
-    const bodyText = await readTextLimited(res);
-    if (!bodyText.includes("BEGIN:VCALENDAR")) {
-      throw new Error("URL did not return a valid iCalendar (.ics) document.");
-    }
-
-    const { windowStart, windowEnd } = getSyncWindow(DEFAULT_SYNC_WINDOW_DAYS);
-    const events = parseIcsEvents(bodyText, {
-      windowStart,
-      windowEnd,
-      calendarId: new URL(validatedUrl).hostname,
-    });
-
-    const constraints = planningRepository.replaceSyncedConstraints({
-      source: "gcal_ics",
-      events,
-    });
-
-    updateCalendarSyncSettings({
-      provider: "ics_url",
-      lastSyncAt: new Date().toISOString(),
-      lastSyncStatus: "success",
-      lastSyncError: null,
-      lastSyncedCount: events.length,
-    });
-
-    logCalendarPrivacyEvent({
-      provider: "Remote iCal (.ics) Feed",
-      reason: "Read-only 7-day calendar feed fetch",
-      payloadSent: {
-        host: new URL(validatedUrl).hostname,
-        windowDays: DEFAULT_SYNC_WINDOW_DAYS,
-      },
-      status: "success",
-      latencyMs: Date.now() - startedAt,
-    });
-
-    return {
-      ok: true,
-      syncedCount: events.length,
-      status: getCalendarStatus(),
-      constraints,
-    };
-  } catch (err) {
-    updateCalendarSyncSettings({
-      lastSyncStatus: "error",
-      lastSyncError: err.message,
-    });
-    logCalendarPrivacyEvent({
-      provider: "Remote iCal (.ics) Feed",
-      reason: "Read-only 7-day calendar feed fetch",
-      payloadSent: { windowDays: DEFAULT_SYNC_WINDOW_DAYS },
-      status: `error: ${String(err.message || "unknown").slice(0, 80)}`,
-      latencyMs: Date.now() - startedAt,
-    });
-    return {
-      ok: false,
-      error: err.message,
-      status: getCalendarStatus(),
-      constraints: planningRepository.getConstraints(),
-    };
-  }
+  });
 }
 
 async function saveAndSyncIcsFeed(rawUrl, { fetchFn = globalThis.fetch } = {}) {
