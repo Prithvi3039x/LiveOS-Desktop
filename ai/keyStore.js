@@ -181,9 +181,9 @@ function clearApiKey() {
   }
 }
 
-function getApiKey() {
+function resolveApiKeyWithSource() {
   loadEnvIfPresent();
-  if (inMemoryKey) return inMemoryKey;
+  if (inMemoryKey) return { key: inMemoryKey, source: "session_memory" };
 
   const keyFile = getKeyFilePath();
   if (isEncryptionAvailable() && fs.existsSync(keyFile)) {
@@ -191,7 +191,7 @@ function getApiKey() {
       const buffer = fs.readFileSync(keyFile);
       const decrypted = safeStorage.decryptString(buffer);
       if (decrypted && decrypted.trim()) {
-        return decrypted.trim();
+        return { key: decrypted.trim(), source: "safeStorage" };
       }
     } catch (err) {
       console.error("Failed to decrypt stored Gemini API key:", err.message);
@@ -199,21 +199,20 @@ function getApiKey() {
   }
 
   const envKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  return envKey ? String(envKey).trim() : null;
+  if (envKey && String(envKey).trim()) {
+    return { key: String(envKey).trim(), source: "bundled_env" };
+  }
+
+  return { key: null, source: "none" };
+}
+
+function getApiKey() {
+  return resolveApiKeyWithSource().key;
 }
 
 function getKeyStatus() {
-  loadEnvIfPresent();
-  const keyFile = getKeyFilePath();
-  const hasStoredKey = isEncryptionAvailable() && fs.existsSync(keyFile) && Boolean(getApiKey());
-  const hasMemoryKey = Boolean(inMemoryKey);
-  const hasEnvKey = Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+  const { source } = resolveApiKeyWithSource();
   const settings = loadSettings();
-
-  let source = "none";
-  if (hasMemoryKey) source = "session_memory";
-  else if (hasStoredKey) source = "safeStorage";
-  else if (hasEnvKey) source = "bundled_env";
 
   return {
     configured: source !== "none",
@@ -289,10 +288,18 @@ function getGoogleCalendarClientConfig() {
   const storedClientId = String(secrets?.oauthClient?.clientId || "").trim();
   const storedClientSecret = String(secrets?.oauthClient?.clientSecret || "").trim();
 
+  if (storedClientId) {
+    return {
+      clientId: storedClientId,
+      clientSecret: storedClientSecret,
+      source: "safeStorage",
+    };
+  }
+
   return {
-    clientId: storedClientId || envClientId || "",
-    clientSecret: storedClientSecret || envClientSecret || "",
-    source: storedClientId ? "safeStorage" : envClientId ? "env" : "none",
+    clientId: envClientId || "",
+    clientSecret: envClientId ? envClientSecret : "",
+    source: envClientId ? "env" : "none",
   };
 }
 
