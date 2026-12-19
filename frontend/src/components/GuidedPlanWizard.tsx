@@ -16,6 +16,14 @@ import { CONTEXTS, DIFFICULTIES, PRIORITIES } from "../types/planning";
 import { ModelBadge, SparkleIcon } from "./FigmaPrimitives";
 import type { Section } from "./Sidebar";
 import {
+  clearWizardDraft,
+  readWizardDraft,
+  type SavedWizardDraft,
+  WIZARD_DRAFT_STORAGE_KEY,
+  WIZARD_RETURN_FLAG_KEY,
+  type WizardStep,
+} from "../utils/wizardDraft";
+import {
   buttonDanger,
   buttonGhost,
   buttonPrimary,
@@ -35,8 +43,6 @@ type Props = {
   onCancel?: () => void;
   onNavigate?: (section: Section) => void;
 };
-
-type WizardStep = 1 | 2 | 3 | 4;
 
 const WIZARD_STEPS: { id: WizardStep; title: string; subtitle: string }[] = [
   { id: 1, title: "Goal & Context", subtitle: "Define or pick target" },
@@ -82,14 +88,27 @@ export default function GuidedPlanWizard({
   onCancel,
   onNavigate,
 }: Props) {
-  const [step, setStep] = useState<WizardStep>(1);
-  const [goalMode, setGoalMode] = useState<"new" | "existing">(
-    existingTasks.length > 0 ? "existing" : "new"
+  const [initialDraft] = useState<SavedWizardDraft | null>(() => readWizardDraft());
+  const [step, setStep] = useState<WizardStep>(() => {
+    const s = initialDraft?.step;
+    return s === 1 || s === 2 || s === 3 || s === 4 ? s : 1;
+  });
+  const [goalMode, setGoalMode] = useState<"new" | "existing">(() =>
+    initialDraft?.goalMode === "new" || initialDraft?.goalMode === "existing"
+      ? initialDraft.goalMode
+      : existingTasks.length > 0
+        ? "existing"
+        : "new"
   );
-  const [selectedTaskId, setSelectedTaskId] = useState<number | null>(
-    existingTasks[0]?.id ?? null
+  const [selectedTaskId, setSelectedTaskId] = useState<number | null>(() =>
+    initialDraft?.selectedTaskId !== undefined
+      ? initialDraft.selectedTaskId
+      : (existingTasks[0]?.id ?? null)
   );
   const [goalForm, setGoalForm] = useState<TaskInput>(() => {
+    if (initialDraft?.goalForm && typeof initialDraft.goalForm.title === "string") {
+      return initialDraft.goalForm;
+    }
     const first = existingTasks[0];
     if (!first) return emptyDraft;
     return {
@@ -105,26 +124,95 @@ export default function GuidedPlanWizard({
     };
   });
 
-  const [questions, setQuestions] = useState<ClarifyingQuestion[]>([]);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [stepsDraft, setStepsDraft] = useState<SuggestedStepDraft[]>([]);
-  const [newStepTitle, setNewStepTitle] = useState("");
-  const [newStepMins, setNewStepMins] = useState(45);
+  const [questions, setQuestions] = useState<ClarifyingQuestion[]>(() =>
+    Array.isArray(initialDraft?.questions) ? initialDraft.questions : []
+  );
+  const [answers, setAnswers] = useState<Record<string, string>>(() =>
+    initialDraft?.answers && typeof initialDraft.answers === "object"
+      ? initialDraft.answers
+      : {}
+  );
+  const [stepsDraft, setStepsDraft] = useState<SuggestedStepDraft[]>(() =>
+    Array.isArray(initialDraft?.stepsDraft) ? initialDraft.stepsDraft : []
+  );
+  const [newStepTitle, setNewStepTitle] = useState(
+    () => initialDraft?.newStepTitle ?? ""
+  );
+  const [newStepMins, setNewStepMins] = useState(
+    () => Number(initialDraft?.newStepMins) || 45
+  );
 
-  const [feasibility, setFeasibility] = useState<GoalFeasibility | null>(null);
+  const [feasibility, setFeasibility] = useState<GoalFeasibility | null>(
+    () => initialDraft?.feasibility ?? null
+  );
   const [constraints, setConstraints] = useState<Constraint[]>([]);
   const [energyPrefs, setEnergyPrefs] = useState<EnergyPreference[]>([]);
-  const [clarifySource, setClarifySource] = useState<string>("local");
+  const [clarifySource, setClarifySource] = useState<string>(
+    () => initialDraft?.clarifySource ?? "local"
+  );
 
-  const [planSummary, setPlanSummary] = useState("");
-  const [planSource, setPlanSource] = useState<string>("local");
-  const [blocksDraft, setBlocksDraft] = useState<GuidedPlanBlockDraft[]>([]);
+  const [planSummary, setPlanSummary] = useState(
+    () => initialDraft?.planSummary ?? ""
+  );
+  const [planSource, setPlanSource] = useState<string>(
+    () => initialDraft?.planSource ?? "local"
+  );
+  const [blocksDraft, setBlocksDraft] = useState<GuidedPlanBlockDraft[]>(() =>
+    Array.isArray(initialDraft?.blocksDraft) ? initialDraft.blocksDraft : []
+  );
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    try {
+      const snapshot: SavedWizardDraft = {
+        step,
+        goalMode,
+        selectedTaskId,
+        goalForm,
+        questions,
+        answers,
+        stepsDraft,
+        newStepTitle,
+        newStepMins,
+        feasibility,
+        clarifySource,
+        planSummary,
+        planSource,
+        blocksDraft,
+      };
+      window.sessionStorage.setItem(
+        WIZARD_DRAFT_STORAGE_KEY,
+        JSON.stringify(snapshot)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    step,
+    goalMode,
+    selectedTaskId,
+    goalForm,
+    questions,
+    answers,
+    stepsDraft,
+    newStepTitle,
+    newStepMins,
+    feasibility,
+    clarifySource,
+    planSummary,
+    planSource,
+    blocksDraft,
+  ]);
+
+  useEffect(() => {
     let active = true;
+    try {
+      window.sessionStorage.removeItem(WIZARD_RETURN_FLAG_KEY);
+    } catch {
+      // Ignore
+    }
     Promise.all([
       window.liveOS.getConstraints(),
       window.liveOS.getEnergyPreferences(),
@@ -342,6 +430,7 @@ export default function GuidedPlanWizard({
         stepsDraft,
         blocks: blocksDraft,
       });
+      clearWizardDraft();
       onCommitted(saved);
     } catch (err) {
       setError(
@@ -367,7 +456,14 @@ export default function GuidedPlanWizard({
             <span className={eyebrowClass}>GUIDED GOAL-TO-ACTION WIZARD</span>
           </div>
           {onCancel && (
-            <button type="button" onClick={onCancel} className={buttonGhost}>
+            <button
+              type="button"
+              onClick={() => {
+                clearWizardDraft();
+                onCancel();
+              }}
+              className={buttonGhost}
+            >
               Back to Active Plan
             </button>
           )}
@@ -975,14 +1071,28 @@ export default function GuidedPlanWizard({
                 <>
                   <button
                     type="button"
-                    onClick={() => onNavigate("constraints")}
+                    onClick={() => {
+                      try {
+                        window.sessionStorage.setItem(WIZARD_RETURN_FLAG_KEY, "1");
+                      } catch {
+                        // Ignore
+                      }
+                      onNavigate("constraints");
+                    }}
                     className={buttonSecondary}
                   >
                     Edit Constraints
                   </button>
                   <button
                     type="button"
-                    onClick={() => onNavigate("energy")}
+                    onClick={() => {
+                      try {
+                        window.sessionStorage.setItem(WIZARD_RETURN_FLAG_KEY, "1");
+                      } catch {
+                        // Ignore
+                      }
+                      onNavigate("energy");
+                    }}
                     className={buttonSecondary}
                   >
                     Edit Energy

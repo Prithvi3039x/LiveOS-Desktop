@@ -14,6 +14,7 @@ import {
   SparkleIcon,
 } from "./FigmaPrimitives";
 import GuidedPlanWizard from "./GuidedPlanWizard";
+import { WIZARD_RETURN_FLAG_KEY } from "../utils/wizardDraft";
 import type { Section } from "./Sidebar";
 import {
   buttonGhost,
@@ -51,7 +52,13 @@ export default function PlannerSection({ onNavigate }: Props) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [focusState, setFocusState] = useState<FocusGuardState | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(WIZARD_RETURN_FLAG_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const [replanning, setReplanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
