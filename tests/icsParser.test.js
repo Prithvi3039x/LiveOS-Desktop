@@ -97,3 +97,54 @@ test("icsParser parses folded VEVENTs, timezones, recurrences, EXDATE, cancellat
   assert.strictEqual(globalSync.startTime, hhmm(expectedStart));
   assert.strictEqual(globalSync.endTime, hhmm(expectedEnd));
 });
+
+test("icsParser expands long-running daily RRULEs past 800 days, MONTHLY/DAILY BYDAY, and DST-safe all-day spans", () => {
+  const windowStart = new Date(2026, 11, 1, 0, 0, 0, 0);
+  const windowEnd = new Date(2026, 11, 31, 23, 59, 59, 999);
+
+  const sampleIcs = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    // Started > 3 years ago (> 1,000 daily occurrences)
+    "BEGIN:VEVENT",
+    "UID:daily-old",
+    "DTSTART:20230101T080000",
+    "DTEND:20230101T083000",
+    "RRULE:FREQ=DAILY;BYDAY=MO,WE,FR",
+    "SUMMARY:Long-Running Standup",
+    "END:VEVENT",
+    // 2nd Tuesday of every month
+    "BEGIN:VEVENT",
+    "UID:monthly-2tu",
+    "DTSTART:20260101T110000",
+    "DTEND:20260101T120000",
+    "RRULE:FREQ=MONTHLY;BYDAY=2TU",
+    "SUMMARY:Monthly Review",
+    "END:VEVENT",
+    // Last Friday of every month (all-day)
+    "BEGIN:VEVENT",
+    "UID:monthly-last-fri",
+    "DTSTART;VALUE=DATE:20260101",
+    "DTEND;VALUE=DATE:20260102",
+    "RRULE:FREQ=MONTHLY;BYDAY=-1FR",
+    "SUMMARY:Company Demo Day",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  const events = parseIcsEvents(sampleIcs, { windowStart, windowEnd, calendarId: "rrule-test" });
+
+  const standups = events.filter((e) => e.label === "Long-Running Standup");
+  // Dec 2026 has 13 Mon/Wed/Fri days (2,4,7,9,11,14,16,18,21,23,25,28,30)
+  assert.strictEqual(standups.length, 13);
+
+  const monthlyReviews = events.filter((e) => e.label === "Monthly Review");
+  assert.strictEqual(monthlyReviews.length, 1);
+  assert.strictEqual(monthlyReviews[0].eventDate, "2026-12-08");
+
+  const demoDays = events.filter((e) => e.label === "Company Demo Day");
+  assert.strictEqual(demoDays.length, 1);
+  assert.strictEqual(demoDays[0].eventDate, "2026-12-25");
+  assert.strictEqual(demoDays[0].startTime, "00:00");
+  assert.strictEqual(demoDays[0].endTime, "23:59");
+});

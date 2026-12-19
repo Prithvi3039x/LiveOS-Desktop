@@ -227,6 +227,50 @@ function addMonthsClamped(date, months) {
   return next;
 }
 
+function parseByDaySpecs(rawByDay) {
+  if (!rawByDay) return null;
+  const specs = rawByDay
+    .split(",")
+    .map((token) => {
+      const m = String(token || "")
+        .trim()
+        .match(/^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/i);
+      if (!m) return null;
+      const dow = BYDAY_MAP[m[2].toUpperCase()];
+      if (dow === undefined) return null;
+      const ordinal = m[1] !== undefined ? Number(m[1]) : null;
+      return { dow, ordinal: Number.isInteger(ordinal) && ordinal !== 0 ? ordinal : null };
+    })
+    .filter(Boolean);
+  return specs.length > 0 ? specs : null;
+}
+
+function getMonthlyByDayDates(year, month, specs, hours, minutes, seconds) {
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const matchedDays = new Set();
+
+  for (const spec of specs) {
+    const matching = [];
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      if (new Date(year, month, day).getDay() === spec.dow) {
+        matching.push(day);
+      }
+    }
+    if (spec.ordinal === null) {
+      for (const day of matching) matchedDays.add(day);
+    } else if (spec.ordinal > 0 && spec.ordinal <= matching.length) {
+      matchedDays.add(matching[spec.ordinal - 1]);
+    } else if (spec.ordinal < 0) {
+      const idx = matching.length + spec.ordinal;
+      if (idx >= 0 && idx < matching.length) matchedDays.add(matching[idx]);
+    }
+  }
+
+  return [...matchedDays]
+    .sort((a, b) => a - b)
+    .map((day) => new Date(year, month, day, hours, minutes, seconds, 0));
+}
+
 function expandRRuleOccurrences({ dtStart, rrule, isAllDay, windowEnd }) {
   if (!rrule || !rrule.FREQ) {
     return [dtStart];
@@ -249,59 +293,131 @@ function expandRRuleOccurrences({ dtStart, rrule, isAllDay, windowEnd }) {
     ).getTime();
   }
   const hardEndMs = Math.min(windowEnd.getTime(), untilMs);
+  const byDaySpecs = parseByDaySpecs(rrule.BYDAY);
 
-  const byDays = rrule.BYDAY
-    ? rrule.BYDAY.split(",")
-        .map((d) => BYDAY_MAP[d.slice(-2)])
-        .filter((n) => n !== undefined)
-    : null;
+  const hours = isAllDay ? 0 : dtStart.getHours();
+  const minutes = isAllDay ? 0 : dtStart.getMinutes();
+  const seconds = isAllDay ? 0 : dtStart.getSeconds();
 
   const occurrences = [];
-  const maxIterations = 800;
+  const maxIterations = 20_000;
 
-  if (freq === "WEEKLY" && byDays && byDays.length > 0) {
+  if (freq === "WEEKLY" && byDaySpecs) {
     const startSunday = new Date(
       dtStart.getFullYear(),
       dtStart.getMonth(),
       dtStart.getDate() - dtStart.getDay(),
-      dtStart.getHours(),
-      dtStart.getMinutes(),
-      dtStart.getSeconds(),
+      hours,
+      minutes,
+      seconds,
       0
     );
+    const sortedDays = [...new Set(byDaySpecs.map((s) => s.dow))].sort((a, b) => a - b);
 
     let weekIndex = 0;
-    let totalGenerated = 0;
     while (weekIndex < maxIterations) {
-      const weekBase = new Date(startSunday.getTime());
-      weekBase.setDate(startSunday.getDate() + weekIndex * interval * 7);
+      const weekBase = new Date(
+        startSunday.getFullYear(),
+        startSunday.getMonth(),
+        startSunday.getDate() + weekIndex * interval * 7,
+        hours,
+        minutes,
+        seconds,
+        0
+      );
       if (weekBase.getTime() > hardEndMs) break;
 
-      const sortedDays = [...new Set(byDays)].sort((a, b) => a - b);
       for (const dow of sortedDays) {
-        const cand = new Date(weekBase.getTime());
-        cand.setDate(weekBase.getDate() + dow);
+        const cand = new Date(
+          weekBase.getFullYear(),
+          weekBase.getMonth(),
+          weekBase.getDate() + dow,
+          hours,
+          minutes,
+          seconds,
+          0
+        );
         if (cand.getTime() < dtStart.getTime()) continue;
         if (cand.getTime() > hardEndMs) return occurrences;
         occurrences.push(cand);
-        totalGenerated += 1;
-        if (count && totalGenerated >= count) return occurrences;
+        if (count && occurrences.length >= count) return occurrences;
       }
       weekIndex += 1;
     }
     return occurrences;
   }
 
-  let cursor = new Date(dtStart.getTime());
+  if (freq === "MONTHLY" && byDaySpecs) {
+    const startYear = dtStart.getFullYear();
+    const startMonth = dtStart.getMonth();
+    for (let step = 0; step < maxIterations; step += 1) {
+      const monthAnchor = new Date(
+        startYear,
+        startMonth + step * interval,
+        1,
+        hours,
+        minutes,
+        seconds,
+        0
+      );
+      if (monthAnchor.getTime() > hardEndMs) break;
+
+      const candidates = getMonthlyByDayDates(
+        monthAnchor.getFullYear(),
+        monthAnchor.getMonth(),
+        byDaySpecs,
+        hours,
+        minutes,
+        seconds
+      );
+      for (const cand of candidates) {
+        if (cand.getTime() < dtStart.getTime()) continue;
+        if (cand.getTime() > hardEndMs) return occurrences;
+        occurrences.push(cand);
+        if (count && occurrences.length >= count) return occurrences;
+      }
+    }
+    return occurrences;
+  }
+
+  const dailyByDaySet =
+    freq === "DAILY" && byDaySpecs ? new Set(byDaySpecs.map((s) => s.dow)) : null;
+  let cursor = new Date(
+    dtStart.getFullYear(),
+    dtStart.getMonth(),
+    dtStart.getDate(),
+    hours,
+    minutes,
+    seconds,
+    0
+  );
   for (let i = 0; i < maxIterations; i += 1) {
     if (cursor.getTime() > hardEndMs) break;
-    occurrences.push(new Date(cursor.getTime()));
-    if (count && occurrences.length >= count) break;
+    if (!dailyByDaySet || dailyByDaySet.has(cursor.getDay())) {
+      occurrences.push(new Date(cursor.getTime()));
+      if (count && occurrences.length >= count) break;
+    }
 
     if (freq === "DAILY") {
-      cursor.setDate(cursor.getDate() + interval);
+      cursor = new Date(
+        cursor.getFullYear(),
+        cursor.getMonth(),
+        cursor.getDate() + interval,
+        hours,
+        minutes,
+        seconds,
+        0
+      );
     } else if (freq === "WEEKLY") {
-      cursor.setDate(cursor.getDate() + interval * 7);
+      cursor = new Date(
+        cursor.getFullYear(),
+        cursor.getMonth(),
+        cursor.getDate() + interval * 7,
+        hours,
+        minutes,
+        seconds,
+        0
+      );
     } else if (freq === "MONTHLY") {
       cursor = addMonthsClamped(cursor, interval);
     } else if (freq === "YEARLY") {
@@ -524,7 +640,18 @@ function parseIcsEvents(
       if (exdateKeys.has(occKey)) continue;
       if (uidOverrides && uidOverrides.has(occKey)) continue;
 
-      const occEnd = new Date(occStart.getTime() + durationMs);
+      const allDaySpanDays = Math.max(1, Math.round(durationMs / 86_400_000));
+      const occEnd = isAllDay
+        ? new Date(
+            occStart.getFullYear(),
+            occStart.getMonth(),
+            occStart.getDate() + allDaySpanDays,
+            0,
+            0,
+            0,
+            0
+          )
+        : new Date(occStart.getTime() + durationMs);
       const baseExtId = ev.uid ? `${ev.uid}:${occStart.getTime()}` : null;
 
       const segments = sliceTimedEventIntoLocalDays({
